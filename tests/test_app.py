@@ -2,11 +2,14 @@ import json
 
 import numpy as np
 import pytest
+from stable_baselines3 import PPO
+from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 import app
 import common
+from arena import AntArena
 
 URL = "http://localhost"
 HOST = {"host": "localhost"}
@@ -45,8 +48,8 @@ def test_other_sites_cannot_connect(client, headers):
 def test_streams_the_world_and_frames(client):
     with client.websocket_connect("/ws", headers=PAGE) as socket:
         world = receive(socket, "world")
-        frame = receive(socket, "frame")
-        assert len(frame["bodies"]) == 7 * (1 + max(g["body"] for g in world["geoms"]))
+        [ant] = receive(socket, "frame")["ants"]
+        assert len(ant["bodies"]) == 7 * (1 + max(g["body"] for g in world["geoms"]))
 
 
 def test_settings_are_clamped_saved_and_reshape_the_world(client):
@@ -62,7 +65,9 @@ def test_settings_are_clamped_saved_and_reshape_the_world(client):
 @pytest.mark.parametrize("text", [
     "not json", "[]", "3", '{"type": "unknown"}', '{"type": "speed", "value": 1000}',
     '{"type": "new_run", "name": "../outside"}', '{"type": "open_run", "name": "/etc"}',
-    '{"type": "target", "x": "a", "y": 1}', '{"type": "watch", "step": "1"}',
+    '{"type": "target", "ant": 0, "x": "a", "y": 1}', '{"type": "ants", "count": 21}',
+    '{"type": "target", "ant": 1, "x": 1, "y": 1}', '{"type": "ants", "count": 0}',
+    '{"type": "watch", "step": "1"}',
 ])
 def test_bad_messages_get_an_explanation_and_the_app_goes_on(client, text):
     with client.websocket_connect("/ws", headers=PAGE) as socket:
@@ -73,7 +78,36 @@ def test_bad_messages_get_an_explanation_and_the_app_goes_on(client, text):
 
 
 def test_a_push_moves_the_ant(client):
-    before = client.studio.env.data.qvel[:2].copy()
+    [env] = client.studio.envs
+    before = env.data.qvel[:2].copy()
     client.studio.push()
-    moved = np.linalg.norm(client.studio.env.data.qvel[:2] - before)
+    moved = np.linalg.norm(env.data.qvel[:2] - before)
     assert moved == pytest.approx(app.PUSH_SPEED)
+
+
+def test_many_ants_share_one_network(client, tmp_path):
+    env = VecNormalize(DummyVecEnv([AntArena]))
+    PPO("MlpPolicy", env, device="cpu").save(tmp_path / "model.zip")
+    env.save(str(tmp_path / "normalize.pkl"))
+    studio = client.studio
+    studio.policy = app.load_policy(tmp_path)
+
+    studio.set_ant_count(20)
+    ants = studio.tick()["ants"]
+    assert len(ants) == 20
+    assert len({tuple(ant["target"]) for ant in ants}) == 20  # each in its own world
+
+    # In identical situations, a shared network makes every ant move identically.
+    for env in studio.envs:
+        env.reset(seed=1)
+    studio.observations = [env._observe() for env in studio.envs]
+    ants = studio.tick()["ants"]
+    assert all(ant["bodies"] == ants[0]["bodies"] for ant in ants)
+
+
+def test_changing_the_number_of_ants_updates_the_world(client):
+    with client.websocket_connect("/ws", headers=PAGE) as socket:
+        receive(socket, "status")
+        socket.send_json({"type": "ants", "count": 10})
+        assert receive(socket, "world")["ants"] == 10
+        assert len(receive(socket, "frame")["ants"]) == 10

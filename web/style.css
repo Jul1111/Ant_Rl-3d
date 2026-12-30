@@ -54,10 +54,11 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--sheet); }
 .group-note { font-size: 13px; color: var(--ink-soft); margin: -6px 0 12px; }
 
 .tools { position: fixed; left: var(--gap); bottom: calc(var(--timeline) + 16px); display: flex; flex-wrap: wrap; gap: 8px; }
-.speeds { display: flex; }
-.speeds button { border-radius: 0; padding: 0 11px; }
-.speeds button:first-child { border-radius: 4px 0 0 4px; }
-.speeds button:last-child { border-radius: 0 4px 4px 0; }
+.choices { display: flex; align-items: center; border-radius: 4px; overflow: clip; overflow-clip-margin: 6px; background: var(--sheet); }
+.choices button { border-radius: 0; padding: 0 11px; }
+.choices button:last-child { border-radius: 0 4px 4px 0; }
+.choices button:first-child { border-radius: 4px 0 0 4px; }
+.choices-label { padding: 0 6px 0 12px; }
 
 .timeline { position: fixed; inset: auto 0 0; height: var(--timeline); background: var(--ink); color: var(--sheet); display: flex; flex-direction: column; }
 .timeline-head { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 var(--gap); }

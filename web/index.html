@@ -10,7 +10,7 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<canvas id="scene" aria-label="3D view of the ant on its platform. Click the platform to move the target."></canvas>
+<canvas id="scene" aria-label="3D view of each ant on its platform. Click a platform to move its target."></canvas>
 
 <header class="run">
   <div class="run-row">
@@ -25,10 +25,13 @@
 <aside id="panel" aria-label="Settings"></aside>
 
 <div class="tools" role="group" aria-label="View">
-  <button id="push">Push the ant</button>
+  <span class="choices" role="group" aria-label="Number of ants shown">
+    <span class="choices-label" aria-hidden="true">Ants</span><button data-ants="1" aria-pressed="true">1</button><button data-ants="4" aria-pressed="false">4</button><button data-ants="10" aria-pressed="false">10</button><button data-ants="20" aria-pressed="false">20</button>
+  </span>
+  <button id="push">Push</button>
   <button id="restart">Restart</button>
   <button id="follow" aria-pressed="true">Follow</button>
-  <span class="speeds" role="group" aria-label="Playback speed">
+  <span class="choices" role="group" aria-label="Playback speed">
     <button data-speed="0.25" aria-pressed="false">¼×</button><button data-speed="1" aria-pressed="true">1×</button><button data-speed="2" aria-pressed="false">2×</button>
   </span>
 </div>
