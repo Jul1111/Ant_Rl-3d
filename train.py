@@ -1,6 +1,8 @@
-"""Train the Ant with PPO."""
+"""Train the Ant with PPO. Add --watch to open the live 3D viewer."""
 
 import argparse
+import subprocess
+import sys
 from pathlib import Path
 
 from stable_baselines3 import PPO
@@ -55,6 +57,7 @@ def main() -> None:
     p.add_argument("--snapshot-every", type=int, default=50_000)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--resume", action="store_true", help="continue from the last snapshot")
+    p.add_argument("--watch", action="store_true", help="open the live 3D viewer")
     args = p.parse_args()
 
     run_dir = RUNS_DIR / args.run
@@ -91,6 +94,11 @@ def main() -> None:
             verbose=1,
         )
 
+    viewer = None
+    if args.watch:
+        watch = Path(__file__).with_name("watch.py")
+        viewer = subprocess.Popen([sys.executable, str(watch), "--run", args.run])
+
     try:
         model.learn(
             args.steps,
@@ -101,6 +109,8 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nStopped. Continue later with --resume.")
     finally:
+        if viewer:
+            viewer.terminate()
         env.close()
 
 
