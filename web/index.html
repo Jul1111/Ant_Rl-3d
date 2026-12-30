@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ant RL 3D</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports": {"three": "./vendor/three.module.js"}}</script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<canvas id="scene" aria-label="3D view of the ant on its platform. Click the platform to move the target."></canvas>
+
+<header class="run">
+  <div class="run-row">
+    <select id="runs" aria-label="Run"></select>
+    <button id="new-run" class="quiet">New run</button>
+  </div>
+  <p id="summary" role="status">Connecting…</p>
+  <button id="train" class="primary" disabled>Start training</button>
+</header>
+
+<button id="panel-toggle" class="quiet" aria-expanded="true" aria-controls="panel">Hide settings</button>
+<aside id="panel" aria-label="Settings"></aside>
+
+<div class="tools" role="group" aria-label="View">
+  <button id="push">Push the ant</button>
+  <button id="restart">Restart</button>
+  <button id="follow" aria-pressed="true">Follow</button>
+  <span class="speeds" role="group" aria-label="Playback speed">
+    <button data-speed="0.25" aria-pressed="false">¼×</button><button data-speed="1" aria-pressed="true">1×</button><button data-speed="2" aria-pressed="false">2×</button>
+  </span>
+</div>
+
+<footer class="timeline">
+  <div class="timeline-head">
+    <p id="watching">No training yet</p>
+    <button id="newest" class="quiet" hidden>Back to newest</button>
+    <p id="curve-label"></p>
+  </div>
+  <div class="curve">
+    <canvas id="curve" aria-hidden="true"></canvas>
+    <input id="scrub" type="range" min="0" max="1" value="1" step="1" disabled aria-label="Training step to watch">
+  </div>
+</footer>
+
+<p id="notice" role="alert" hidden></p>
+
+<dialog id="run-dialog">
+  <form method="dialog">
+    <h2>New run</h2>
+    <p>Starts an untrained ant with the current settings. Your other runs are kept.</p>
+    <label for="run-name">Name</label>
+    <input id="run-name" required maxlength="40" pattern="[A-Za-z0-9_][A-Za-z0-9_\-]*" autocomplete="off" title="Letters, digits, - and _">
+    <div class="dialog-actions">
+      <button type="button" id="run-cancel" class="quiet">Cancel</button>
+      <button class="primary" value="create">Create run</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>
