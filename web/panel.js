@@ -1,6 +1,7 @@
 // The settings panel, built from the list the server sends.
 const NOTES = {
   "Rewards": "What the ant is paid for. Changes apply to training within seconds.",
+  "Learning": "For experiments. The defaults suit most brains.",
   "Body and world": "The ant must relearn how to walk after a change here.",
 };
 
@@ -16,22 +17,22 @@ export class Panel {
   build(controls) {
     this.root.replaceChildren();
     this.rows = {};
-    let group;
+    const groups = {};
     for (const [name, control] of Object.entries(controls)) {
-      if (control.group !== group) {
-        group = control.group;
-        const title = document.createElement("h2");
-        title.textContent = group;
-        this.root.append(title);
-        if (NOTES[group]) {
-          const note = document.createElement("p");
-          note.className = "group-note";
-          note.textContent = NOTES[group];
-          this.root.append(note);
-        }
-      }
-      this.root.append(this.#row(name, control));
+      const { group } = control;
+      groups[group] ??= this.#group(group, Object.keys(groups).length === 0);
+      groups[group].append(this.#row(name, control));
     }
+  }
+
+  #group(name, open) {
+    const details = Object.assign(document.createElement("details"), { open });
+    details.append(Object.assign(document.createElement("summary"), { textContent: name }));
+    if (NOTES[name]) {
+      details.append(Object.assign(document.createElement("p"), { className: "note", textContent: NOTES[name] }));
+    }
+    this.root.append(details);
+    return details;
   }
 
   #row(name, control) {

@@ -2,36 +2,34 @@
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/OrbitControls.js";
 
-const COLORS = { sky: 0xdce5e4, abyss: 0x2f5560, deck: "#f3f5f0", ink: "#12323a", grid: "#c9d4d2",
+const COLORS = { sky: 0xdce5e4, abyss: 0x2f5560, deck: "#f3f5f0", ice: "#bfe0ea", prop: 0x7fa0a4, ink: "#12323a", grid: "#c9d4d2",
   hazard: "#f2b705", ant: 0xa3341f, feet: 0x4a1c14, target: 0x2447d8 };
 const EDGE = 1;            // width of the striped border: targets are never placed there
 const THICKNESS = 0.6;
 const TRAIL_POINTS = 240;
 const GAP = 5;             // void between two platforms
 
-function deckTexture(size) {
-  const px = Math.min(128, Math.floor(2048 / size));
+function deckTexture([width, depth], color) {
+  const px = Math.min(128, Math.floor(2048 / Math.max(width, depth)));
   const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size * px;
+  const w = canvas.width = Math.round(width * px), h = canvas.height = Math.round(depth * px);
   const c = canvas.getContext("2d");
-  const full = canvas.width, edge = EDGE * px;
+  const edge = Math.min(EDGE, Math.min(width, depth) / 8) * px;
   c.fillStyle = COLORS.hazard;
-  c.fillRect(0, 0, full, full);
+  c.fillRect(0, 0, w, h);
   c.strokeStyle = COLORS.ink;
   c.lineWidth = px * 0.28;
-  for (let x = -full; x < full; x += px * 0.8) {
-    c.beginPath(); c.moveTo(x, full); c.lineTo(x + full, 0); c.stroke();
+  for (let x = -h; x < w; x += px * 0.8) {
+    c.beginPath(); c.moveTo(x, h); c.lineTo(x + h, 0); c.stroke();
   }
-  c.fillStyle = COLORS.deck;
-  c.fillRect(edge, edge, full - 2 * edge, full - 2 * edge);
+  c.fillStyle = color;
+  c.fillRect(edge, edge, w - 2 * edge, h - 2 * edge);
   c.strokeStyle = COLORS.grid;
   c.lineWidth = 2;
-  for (let i = 2; i < size - 1; i++) {
-    c.beginPath();
-    c.moveTo(i * px, edge); c.lineTo(i * px, full - edge);
-    c.moveTo(edge, i * px); c.lineTo(full - edge, i * px);
-    c.stroke();
-  }
+  c.beginPath();
+  for (let x = px; x < w - edge; x += px) if (x > edge) { c.moveTo(x, edge); c.lineTo(x, h - edge); }
+  for (let y = px; y < h - edge; y += px) if (y > edge) { c.moveTo(edge, y); c.lineTo(w - edge, y); }
+  c.stroke();
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
@@ -42,6 +40,7 @@ function shapeOf({ shape, size }) {
   if (shape === "SPHERE") return new THREE.SphereGeometry(size[0], 32, 20);
   // MuJoCo capsules lie along Z, Three.js ones along Y.
   if (shape === "CAPSULE") return new THREE.CapsuleGeometry(size[0], size[1] * 2, 8, 18).rotateX(Math.PI / 2);
+  if (shape === "BOX") return new THREE.BoxGeometry(size[0] * 2, size[1] * 2, size[2] * 2);
   throw new Error(`No drawing for shape ${shape}`);
 }
 
@@ -63,7 +62,7 @@ export class ArenaView {
     this.controls.minDistance = 3;
     this.controls.maxDistance = 45;
     this.follow = true;
-    this.inset = { right: 0, bottom: 0 };
+    this.inset = { left: 0, right: 0, bottom: 0 };
     this.arenas = [];
     this.followed = 0;
 
@@ -134,15 +133,17 @@ export class ArenaView {
       if (!hit) return;
       this.arenas.forEach(({ group: { position } }, i) => {
         const x = hit.x - position.x, y = hit.y - position.y;
-        if (Math.max(Math.abs(x), Math.abs(y)) > this.size / 2) return;
+        if (Math.abs(x) > this.size[0] / 2 || Math.abs(y) > this.size[1] / 2) return;
         this.followed = i;
         onPlatformClick(i, x, y);
       });
     });
   }
 
-  setWorld({ ants, size, geoms, targetRadius, dt }) {
-    const sameLayout = ants === this.arenas.length;
+  setWorld({ ants, course, size, geoms, props, targetRadius, dt }) {
+    const layout = `${ants} ${course}`;
+    const sameLayout = layout === this.layout;
+    this.layout = layout;
     this.size = size;
     this.dt = dt * 1000;
     this.world.traverse((o) => {
@@ -153,9 +154,9 @@ export class ArenaView {
 
     // Every arena shares these, so twenty cost little more than one.
     const side = new THREE.MeshLambertMaterial({ color: COLORS.abyss });
-    const top = new THREE.MeshLambertMaterial({ map: deckTexture(size) });
-    const deckShape = new THREE.BoxGeometry(size, size, THICKNESS);
-    const columnShape = new THREE.CylinderGeometry(size * 0.16, size * 0.1, 240, 4)
+    const top = new THREE.MeshLambertMaterial({ map: deckTexture(size, course === "ice" ? COLORS.ice : COLORS.deck) });
+    const deckShape = new THREE.BoxGeometry(...size, THICKNESS);
+    const columnShape = new THREE.CylinderGeometry(Math.min(...size) * 0.16, Math.min(...size) * 0.1, 240, 4)
       .rotateX(Math.PI / 2).rotateZ(Math.PI / 4);
     const skin = new THREE.MeshStandardMaterial({ color: COLORS.ant, roughness: 0.45 });
     const feet = new THREE.MeshStandardMaterial({ color: COLORS.feet, roughness: 0.45 });
@@ -164,17 +165,28 @@ export class ArenaView {
       geom, shape: shapeOf(geom), material: geom.size[1] > longest * 0.9 ? feet : skin,
     }));
 
-    const columns = Math.ceil(Math.sqrt(ants));
+    const propPaint = new THREE.MeshLambertMaterial({ color: COLORS.prop });
+    const obstacles = props.map((geom) => ({ geom, shape: shapeOf(geom) }));
+
+    // A block of platforms as close to square as possible, whatever the shape of one.
+    const [pitchX, pitchY] = size.map((side) => side + GAP);
+    const columns = Math.min(ants, Math.ceil(Math.sqrt(ants * pitchY / pitchX)));
     const rows = Math.ceil(ants / columns);
-    const pitch = size + GAP;
     this.arenas = Array.from({ length: ants }, (_, i) => {
       const group = new THREE.Group();
-      group.position.set((i % columns - (columns - 1) / 2) * pitch, (Math.floor(i / columns) - (rows - 1) / 2) * pitch, 0);
+      group.position.set((i % columns - (columns - 1) / 2) * pitchX, (Math.floor(i / columns) - (rows - 1) / 2) * pitchY, 0);
       const deck = new THREE.Mesh(deckShape, [side, side, side, side, top, side]);
       deck.position.z = -THICKNESS / 2;
       deck.receiveShadow = true;
       const column = new THREE.Mesh(columnShape, side);
       column.position.z = -THICKNESS - 120;
+      for (const { geom, shape } of obstacles) {
+        const mesh = new THREE.Mesh(shape, propPaint);
+        mesh.position.fromArray(geom.position);
+        mesh.quaternion.copy(quaternion(geom.rotation));
+        mesh.castShadow = mesh.receiveShadow = true;
+        group.add(mesh);
+      }
       const marker = this.#targetMarker(targetRadius);
       const trail = this.#trailLine();
       const bodies = [];
@@ -191,7 +203,7 @@ export class ArenaView {
       return { group, marker, trail, bodies, frames: [], trailPoints: [] };
     });
 
-    this.span = Math.max(columns, rows) * pitch;
+    this.span = Math.max(columns * pitchX, rows * pitchY);
     this.controls.maxDistance = Math.max(45, this.span * 2);
     this.scene.fog.near = Math.max(30, this.span * 1.6);
     this.scene.fog.far = this.scene.fog.near * 3;
@@ -278,16 +290,16 @@ export class ArenaView {
   }
 
   // Centres the view in the part of the window that panels leave free.
-  setInset(right, bottom) {
-    this.inset = { right, bottom };
+  setInset(left, right, bottom) {
+    this.inset = { left, right, bottom };
     this.resize();
   }
 
   resize() {
-    const { right, bottom } = this.inset;
+    const { left, right, bottom } = this.inset;
     this.renderer.setSize(innerWidth, innerHeight, false);
     this.camera.aspect = innerWidth / innerHeight;
-    this.camera.setViewOffset(innerWidth, innerHeight, right / 2, bottom / 2, innerWidth, innerHeight);
+    this.camera.setViewOffset(innerWidth, innerHeight, (right - left) / 2, bottom / 2, innerWidth, innerHeight);
     this.camera.updateProjectionMatrix();
   }
 }

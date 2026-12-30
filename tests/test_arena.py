@@ -60,7 +60,7 @@ def test_reaching_a_target_pays_and_moves_it():
 def test_targets_cannot_be_placed_in_the_void():
     env = AntArena()
     env.place_target([100, -100])
-    assert np.abs(env.target).max() < env.half_size
+    assert (np.abs(env.target) < env.half_size).all()
 
 
 def test_body_and_platform_change_at_the_next_reset():
@@ -68,9 +68,9 @@ def test_body_and_platform_change_at_the_next_reset():
     env.reset(seed=0)
     env.configure({"arena_size": 20, "leg_length": 1.5, "gravity": 1.6})
     assert env.model.opt.gravity[2] == -1.6
-    assert env.half_size == 7
+    assert (env.half_size == 7).all()
     env.reset()
-    assert env.half_size == 10
+    assert (env.half_size == 10).all()
     assert env.model.opt.gravity[2] == -1.6
 
 

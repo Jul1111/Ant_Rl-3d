@@ -1,78 +1,132 @@
+import { CourseList } from "./courses.js";
 import { Curve } from "./curve.js";
 import { Panel } from "./panel.js";
 import { ArenaView } from "./scene.js";
 
+const STEP_SECONDS = 0.05; // simulated time between two decisions of an ant
 const $ = (id) => document.getElementById(id);
-let socket, status, latest;
+let socket, status, latest, courses = {};
 
 const send = (message) => {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 };
 const view = new ArenaView($("scene"), (ant, x, y) => send({ type: "target", ant, x, y }));
-const panel = new Panel($("panel"), (values) => send({ type: "settings", values }));
+const panel = new Panel($("settings"), (values) => send({ type: "settings", values }));
+const courseList = new CourseList($("course-list"), (name) => send({ type: "course", name }));
 const curve = new Curve($("curve"));
+
+// Wording
+
+const plural = (n, one, many = `${one}s`) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
+const steps = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} million steps` : plural(n, "step"));
+const percent = (share) => `${Math.round(share * 100)}%`;
+function practice(n) {
+  const minutes = n * STEP_SECONDS / 60;
+  return minutes < 90 ? plural(Math.round(minutes), "minute") : plural(Math.round(minutes / 60), "hour");
+}
+
+const hasTrained = (snapshots) => (snapshots.at(-1) ?? 0) > 0;
+
+function lesson({ trainedOn, training, snapshots, parent }) {
+  const place = courses[trainedOn]?.label.toLowerCase();
+  const origin = parent ? `, from a copy of ${parent}` : "";
+  if (training) return `Training on ${place}${origin}`;
+  return `${hasTrained(snapshots) ? "Trained" : "Will train"} on ${place}${origin}`;
+}
+
+function summary({ training, snapshots }) {
+  if (!latest) {
+    if (training) return "The first results arrive in a few seconds.";
+    return snapshots.length ? "Ready to train." : "It knows nothing yet. Start training to teach it to walk.";
+  }
+  return `Reaches ${latest.targets.toFixed(1)} targets per try. ` +
+    `Ends ${percent(latest.flips)} of tries on its back and ${percent(latest.falls)} over the edge.`;
+}
+
+function watching({ shown, pinned, training, ants }) {
+  if (shown === null) return "Untrained: the ants cannot move yet";
+  const who = ants > 1 ? `${ants} ants` : "the ant";
+  if (shown === 0) return `Watching ${who} before training`;
+  return `${training && !pinned ? "Live" : "Watching"}: ${who} after ${practice(shown)} of practice (${steps(shown)})`;
+}
+
+function setText(id, text) {
+  if ($(id).textContent !== text) $(id).textContent = text; // keeps screen readers quiet
+}
 
 // Messages from the server
 
 const handlers = {
-  controls: ({ controls }) => panel.build(controls),
+  controls: (message) => {
+    courses = message.courses;
+    panel.build(message.controls);
+    courseList.build(courses);
+    $("run-course").replaceChildren(...Object.entries(courses).map(([name, { label }]) => new Option(label, name)));
+  },
   world: (world) => { view.setWorld(world); showFollow(); },
   metrics: ({ rows, reset }) => {
     curve.add(rows, reset);
     latest = curve.rows.at(-1);
-    $("curve-label").textContent = latest ? `Targets reached per episode, highest ${curve.best.toFixed(1)}` : "";
+    setText("curve-label", latest ? `Targets per try over time, best ${curve.best.toFixed(1)}. Drag to go back` : "");
   },
   frame: (frame) => view.addFrame(frame, status?.speed ?? 1),
   status: showStatus,
   problem: ({ text }) => notice(text, 7000),
 };
 
-const steps = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} million steps` : `${n.toLocaleString("en")} steps`);
-
-function summary({ training, snapshots }) {
-  if (!snapshots.length) {
-    return training ? "Training is starting…" : "This ant knows nothing yet. Start training to teach it to walk.";
-  }
-  const state = training ? "Training now." : "Training is paused.";
-  if (!latest) return `${state} First results arrive after a few seconds.`;
-  const percent = (share) => `${Math.round(share * 100)}%`;
-  return `${state} Reaches ${latest.targets.toFixed(1)} targets per episode. ` +
-    `Falls off in ${percent(latest.falls)} of them, flips over in ${percent(latest.flips)}.`;
-}
-
 function showStatus(next) {
   status = next;
   const { run, runs, training, snapshots, shown, pinned, speed, ants, settings } = next;
-  const names = [...new Set([run, ...runs])];
+  const names = [...new Set([run, ...runs])].sort();
   if (names.join() !== [...$("runs").options].map((o) => o.value).join()) {
     $("runs").replaceChildren(...names.map((name) => new Option(name, name)));
   }
   $("runs").value = run;
+  setText("lesson", lesson(next));
   setText("summary", summary(next));
-  setText("train", training ? "Pause training" : snapshots.length ? "Resume training" : "Start training");
+  setText("train", training ? "Pause training" : hasTrained(snapshots) ? "Resume training" : "Start training");
   $("train").disabled = false;
-  document.querySelectorAll("[data-speed]").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.speed === speed));
-  document.querySelectorAll("[data-ants]").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.ants === ants));
-  const who = ants > 1 ? `${ants} ants` : "the ant";
+  press("[data-speed]", (b) => +b.dataset.speed === speed);
+  press("[data-ants]", (b) => +b.dataset.ants === ants);
   panel.update(settings);
+  showCourses(next);
 
   const end = Math.max(snapshots.at(-1) ?? 0, latest?.step ?? 0, 1);
   curve.setEnd(end);
   const scrub = $("scrub");
   scrub.max = end;
   scrub.disabled = snapshots.length < 2;
-  if (!scrubbing) scrub.value = pinned ? shown : end;
-  setText("watching", shown === null ? "No training yet"
-    : shown === 0 ? `Watching ${who} before any training`
-    : pinned ? `Watching ${who} after ${steps(shown)}`
-    : training ? `Live: ${who} at ${shown.toLocaleString("en")} steps`
-    : `Watching ${who} after ${steps(shown)}`);
+  if (!scrubbing) {
+    scrub.value = pinned ? shown : end;
+    setText("watching", watching(next));
+  }
+  setText("newest", training ? "Back to live" : "Back to newest");
   $("newest").hidden = !pinned;
 }
 
-function setText(id, text) {
-  if ($(id).textContent !== text) $(id).textContent = text; // keeps screen readers quiet
+function showCourses({ course, trainedOn, run, scores, testing, tally, snapshots, shown }) {
+  courseList.update(course, scores);
+  const away = course !== trainedOn && snapshots.length > 0;
+  $("elsewhere").hidden = !away;
+  if (away) {
+    setText("elsewhere-text", `${run} learned on ${courses[trainedOn].label.toLowerCase()}, not here. ` +
+      "A copy can learn it without changing the original.");
+  }
+  $("test").disabled = testing || !snapshots.length;
+  setText("test", testing ? "Testing…" : "Test on every course");
+  const tested = Object.values(scores)[0];
+  setText("test-note", testing ? "Takes about half a minute. Scores appear as they come in."
+    : tested ? `Average targets over 16 tries, tested after ${practice(tested.step)} of practice.`
+    : "Gives this brain a score on each course.");
+  $("tally").innerHTML = shown ? "<span></span>" : "";
+  if (shown) {
+    $("tally").firstChild.textContent = `On screen so far: ${plural(tally.targets, "target")}, ` +
+      `${plural(tally.falls, "fall")}, ${plural(tally.flips, "flip")}`;
+  }
 }
+
+const press = (selector, isOn) =>
+  document.querySelectorAll(selector).forEach((b) => b.setAttribute("aria-pressed", isOn(b)));
 
 let noticeTimer;
 function notice(text, duration) {
@@ -85,7 +139,8 @@ function notice(text, duration) {
 let lost = false;
 function connect() {
   socket = new WebSocket(`ws://${location.host}/ws`);
-  socket.onopen = () => { if (lost) $("notice").hidden = true; lost = false; };
+  // After a restart the server may be a newer version than this page.
+  socket.onopen = () => { if (lost) location.reload(); };
   socket.onmessage = ({ data }) => { const message = JSON.parse(data); handlers[message.type](message); };
   socket.onclose = () => {
     lost = true;
@@ -94,12 +149,37 @@ function connect() {
   };
 }
 
-// Controls
+// Brain
 
 $("train").addEventListener("click", () => {
   $("train").disabled = true; // until the next status, to avoid a double start
   send({ type: status.training ? "pause" : "train" });
 });
+$("runs").addEventListener("change", () => send({ type: "open_run", name: $("runs").value }));
+
+function askForBrain(parent, course) {
+  const starts = [new Option("Knowing nothing", "")];
+  if (status.snapshots.length) starts.push(new Option(`As a copy of ${status.run}`, status.run));
+  $("run-parent").replaceChildren(...starts);
+  $("run-parent").value = parent;
+  $("run-course").value = course;
+  $("run-name").value = parent ? `${parent}-${course}`.slice(0, 40) : "";
+  $("run-dialog").showModal();
+  $("run-name").select();
+}
+$("new-run").addEventListener("click", () => askForBrain("", "open"));
+$("copy-here").addEventListener("click", () => askForBrain(status.run, status.course));
+$("run-cancel").addEventListener("click", () => $("run-dialog").close());
+$("run-dialog").addEventListener("close", () => {
+  if ($("run-dialog").returnValue === "create") {
+    send({ type: "new_run", name: $("run-name").value, course: $("run-course").value, parent: $("run-parent").value || null });
+  }
+  $("run-dialog").returnValue = "";
+});
+
+// View
+
+$("test").addEventListener("click", () => { $("test").disabled = true; send({ type: "test" }); });
 $("push").addEventListener("click", () => send({ type: "push" }));
 $("restart").addEventListener("click", () => send({ type: "restart" }));
 const showFollow = () => $("follow").setAttribute("aria-pressed", view.follow);
@@ -109,12 +189,14 @@ document.querySelectorAll("[data-ants]").forEach((button) =>
 document.querySelectorAll("[data-speed]").forEach((button) =>
   button.addEventListener("click", () => send({ type: "speed", value: +button.dataset.speed })));
 
+// Timeline
+
 let scrubbing = false;
 const nearest = (step) => status.snapshots.reduce((a, b) => (Math.abs(b - step) < Math.abs(a - step) ? b : a));
 $("scrub").addEventListener("input", () => {
   scrubbing = true;
   const step = nearest($("scrub").valueAsNumber);
-  setText("watching", step ? `Watch the ant after ${steps(step)}` : "Watch the untrained ant");
+  setText("watching", step ? `Go to ${practice(step)} of practice (${steps(step)})` : "Go to before training");
 });
 $("scrub").addEventListener("change", () => {
   scrubbing = false;
@@ -130,25 +212,38 @@ $("scrub").addEventListener("keydown", (event) => {
 });
 $("newest").addEventListener("click", () => send({ type: "watch", step: null }));
 
-$("runs").addEventListener("change", () => send({ type: "open_run", name: $("runs").value }));
-$("new-run").addEventListener("click", () => { $("run-name").value = ""; $("run-dialog").showModal(); });
-$("run-cancel").addEventListener("click", () => $("run-dialog").close());
-$("run-dialog").addEventListener("close", () => {
-  if ($("run-dialog").returnValue === "create") send({ type: "new_run", name: $("run-name").value });
-  $("run-dialog").returnValue = "";
-});
+// Panel
 
+const TABS = ["courses", "settings"];
+function showTab(name) {
+  for (const tab of TABS) {
+    $(tab).hidden = tab !== name;
+    $(`tab-${tab}`).setAttribute("aria-selected", tab === name);
+    $(`tab-${tab}`).tabIndex = tab === name ? 0 : -1;
+  }
+  $("panel").scrollTop = 0;
+}
+for (const tab of TABS) {
+  $(`tab-${tab}`).addEventListener("click", () => showTab(tab));
+  $(`tab-${tab}`).addEventListener("keydown", ({ key }) => {
+    if (key !== "ArrowLeft" && key !== "ArrowRight") return;
+    const other = TABS.find((name) => name !== tab);
+    showTab(other);
+    $(`tab-${other}`).focus();
+  });
+}
+
+const narrow = () => innerWidth <= 900;
 function showPanel(open) {
   $("panel").hidden = !open;
   $("panel-toggle").setAttribute("aria-expanded", open);
-  $("panel-toggle").textContent = open ? "Hide settings" : "Show settings";
+  $("panel-toggle").textContent = open ? "Hide" : "Courses";
   layout();
 }
 const layout = () => view.setInset(
-  $("panel").hidden || innerWidth <= 760 ? 0 : $("panel").offsetWidth,
-  document.querySelector(".timeline").offsetHeight);
+  0, $("panel").hidden || narrow() ? 0 : $("panel").offsetWidth, document.querySelector(".timeline").offsetHeight);
 $("panel-toggle").addEventListener("click", () => showPanel($("panel").hidden));
 addEventListener("resize", layout);
 
-showPanel(innerWidth > 760);
+showPanel(!narrow());
 connect();

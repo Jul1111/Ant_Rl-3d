@@ -16,7 +16,8 @@ from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
 
 import settings
 from arena import AntArena
-from common import lock_run, run_folder, snapshot_step, snapshots
+from common import create_run, lock_run, run_folder, run_info, snapshot_step, snapshots
+from courses import COURSES
 
 
 class TrainingCallback(BaseCallback):
@@ -108,12 +109,20 @@ def main() -> None:
     p.add_argument("--snapshot-every", type=int, default=100_000)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--resume", action="store_true", help="continue from the last snapshot")
+    p.add_argument("--course", choices=COURSES, default="open", help="for a new run")
+    p.add_argument("--copy", metavar="RUN", help="start a new run from another run's network")
     args = p.parse_args()
 
     try:
         run_dir = run_folder(args.run)
     except ValueError as error:
         p.error(str(error))
+    if args.copy:
+        try:
+            create_run(args.run, args.course, settings.DEFAULTS, args.copy)
+        except ValueError as error:
+            p.error(str(error))
+        args.resume = True
     existing = snapshots(run_dir)
     if existing and not args.resume:
         p.error(f"run '{args.run}' already exists: use --resume, or another --run name")
@@ -125,13 +134,19 @@ def main() -> None:
         p.error(f"run '{args.run}' is already training")
     if not (run_dir / "settings.json").exists():
         settings.write(run_dir / "settings.json", settings.DEFAULTS)
+        (run_dir / "run.json").write_text(json.dumps({"course": args.course, "parent": None}))
 
-    venv = make_vec_env(AntArena, n_envs=args.envs, seed=args.seed, vec_env_cls=SubprocVecEnv)
+    venv = make_vec_env(
+        AntArena, n_envs=args.envs, seed=args.seed, vec_env_cls=SubprocVecEnv,
+        env_kwargs={"course": run_info(run_dir)["course"]},
+    )
     if args.resume:
         last = existing[-1]
         print(f"Resuming '{args.run}' at step {snapshot_step(last):,}")
         env = VecNormalize.load(str(last / "normalize.pkl"), venv)
         model = PPO.load(last / "model.zip", env=env, device="cpu")
+        model.num_timesteps = snapshot_step(last)  # a copied network starts again from zero
+        model.tensorboard_log = str(run_dir / "tensorboard")
         # Without a new seed, every resume would replay the same episodes.
         seed = args.seed + snapshot_step(last)
         set_random_seed(seed)

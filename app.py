@@ -14,10 +14,7 @@ from urllib.parse import urlsplit
 
 import mujoco
 import numpy as np
-import torch
 import uvicorn
-from stable_baselines3 import PPO
-from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -27,7 +24,17 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import settings
 from arena import TARGET_RADIUS, AntArena
-from common import RUNS_DIR, is_training, run_folder, snapshot_step, snapshots
+from brain import Brain, IncompatibleRun
+from common import (
+    RUNS_DIR,
+    create_run,
+    is_training,
+    run_folder,
+    run_info,
+    snapshot_step,
+    snapshots,
+)
+from courses import COURSES, PILLAR_RADIUS, lay_out
 
 ROOT = Path(__file__).parent
 SPEEDS = (0.25, 1, 2)
@@ -37,38 +44,6 @@ PUSH_SPEED = 4.0  # m/s added sideways by a push
 
 class Problem(Exception):
     """An error worth showing to the person using the app."""
-
-
-class Brain:
-    """A trained network with the observation scaling it was trained with."""
-
-    def __init__(self, snapshot: Path):
-        model = PPO.load(snapshot / "model.zip", device="cpu")
-        venv = DummyVecEnv([AntArena])
-        if model.observation_space.shape != venv.observation_space.shape:
-            raise Problem(
-                "This run was trained on an earlier version of the arena, where the ant "
-                "saw things differently. Create a new run to continue"
-            )
-        self.policy = model.policy
-        self.normalize = VecNormalize.load(str(snapshot / "normalize.pkl"), venv)
-        self.normalize.training = False
-        self.step = snapshot_step(snapshot)
-
-    @classmethod
-    def live(cls, run_dir: Path) -> "Brain":
-        """The network as of the last update. A snapshot supplies its structure."""
-        brain = cls(snapshots(run_dir)[-1])
-        data = torch.load(run_dir / "live.pt", weights_only=True)
-        brain.policy.load_state_dict(data["policy"])
-        brain.normalize.obs_rms.mean = data["mean"].numpy()
-        brain.normalize.obs_rms.var = data["var"].numpy()
-        brain.step = data["step"]
-        return brain
-
-    def act(self, observations: np.ndarray) -> np.ndarray:
-        batch = self.normalize.normalize_obs(observations)
-        return self.policy.predict(batch, deterministic=True)[0]
 
 
 class Studio:
@@ -81,6 +56,7 @@ class Studio:
         self.clients: set[WebSocket] = set()
         self.trainer: subprocess.Popen | None = None
         self.trainer_run = ""
+        self.test: asyncio.Task | None = None
         self.speed = 1
         self.envs = [AntArena()]
         self.open_run(run)
@@ -94,6 +70,8 @@ class Studio:
             raise Problem(str(error)) from error
         self.run = name
         self.settings = settings.read(self.run_dir / "settings.json")
+        self.info = run_info(self.run_dir)
+        self.course = self.info["course"]
         self.brain: Brain | None = None
         self.brain_file: tuple | None = None  # which file it came from, and its age
         self.unusable: str | None = None  # why this run cannot be shown or resumed
@@ -101,17 +79,60 @@ class Studio:
         self.metrics_offset = 0
         for env in self.envs:
             env.configure(self.settings)
-        self.restart_episodes()
+        self.set_course(self.course)
 
-    def new_run(self, name: str) -> None:
+    def new_run(self, name: str, course: str, parent: str | None) -> None:
+        if parent is not None and self.unusable and parent == self.run:
+            raise Problem(self.unusable)
         try:
-            folder = run_folder(name)
+            create_run(name, course, self.settings, parent)
         except ValueError as error:
             raise Problem(str(error)) from error
-        if folder.exists():
-            raise Problem(f"A run called {name} already exists")
-        settings.write(folder / "settings.json", self.settings)
         self.open_run(name)
+
+    def set_course(self, course: str) -> None:
+        """Changes where the ants on screen walk. Training stays on the run's own course."""
+        self.course = course
+        for env in self.envs:
+            env.course = course
+        self.restart_episodes()
+
+    def start_test(self) -> None:
+        if self.test and not self.test.done():
+            raise Problem("A test is already running")
+        if not snapshots(self.run_dir):
+            raise Problem("Train this ant first, then test it")
+        if self.unusable:
+            raise Problem(self.unusable)
+        self.test = asyncio.create_task(self.run_test(self.run, self.run_dir))
+
+    async def run_test(self, run: str, run_dir: Path) -> None:
+        """Scores the newest snapshot on every course, in its own process."""
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, str(ROOT / "evaluate.py"), "--run", run,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            scores = {}
+            async for line in process.stdout:
+                result = json.loads(line)
+                scores[result.pop("course")] = result
+                settings.write(run_dir / "scores.json", scores)
+                await self.broadcast(self.status())
+            errors = (await process.stderr.read()).decode()
+            if await process.wait():
+                print(errors, file=sys.stderr)
+                reason = "The test failed. Details are in the terminal"
+                await self.broadcast({"type": "problem", "text": reason})
+        finally:
+            if process.returncode is None:
+                process.kill()
+
+    def scores(self) -> dict:
+        try:
+            return json.loads((self.run_dir / "scores.json").read_text())
+        except FileNotFoundError:
+            return {}
 
     @property
     def training(self) -> bool:
@@ -162,10 +183,11 @@ class Studio:
     def restart_episodes(self) -> None:
         self.observations = [env.reset()[0] for env in self.envs]
         self.jumped = [True] * len(self.envs)
+        self.tally = {"targets": 0, "falls": 0, "flips": 0}
 
     def set_ant_count(self, count: int) -> None:
         self.envs = self.envs[:count]
-        self.envs += [AntArena(self.settings) for _ in range(count - len(self.envs))]
+        self.envs += [AntArena(self.settings, self.course) for _ in range(count - len(self.envs))]
         self.restart_episodes()
 
     async def update_brain(self) -> None:
@@ -185,10 +207,10 @@ class Studio:
             return
         try:
             brain = await asyncio.to_thread(load)
-        except Problem as problem:
+        except IncompatibleRun as error:
             if run_dir == self.run_dir:
-                self.unusable = str(problem)
-            raise
+                self.unusable = str(error)
+            raise Problem(str(error)) from error
         # The person may have picked something else while this was loading.
         if (run_dir, pinned) == (self.run_dir, self.pinned):
             self.brain, self.brain_file = brain, wanted
@@ -199,7 +221,9 @@ class Studio:
             actions = self.brain.act(np.stack(self.observations))
         ants = []
         for i, env in enumerate(self.envs):
-            self.observations[i], _, terminated, truncated, _ = env.step(actions[i])
+            reached = env.targets_reached
+            self.observations[i], _, terminated, truncated, info = env.step(actions[i])
+            self.tally["targets"] += env.targets_reached - reached
             pose = np.hstack([env.data.xpos[1:], env.data.xquat[1:]])
             ants.append({
                 "bodies": pose.ravel().round(4).tolist(),
@@ -208,6 +232,8 @@ class Studio:
             })
             self.jumped[i] = terminated or truncated
             if self.jumped[i]:
+                self.tally["falls"] += info["episode_result"]["fell"]
+                self.tally["flips"] += info["episode_result"]["flipped"]
                 self.observations[i], _ = env.reset()
         return {"type": "frame", "ants": ants}
 
@@ -223,23 +249,43 @@ class Studio:
         env = self.envs[0]
         model = env.model
         floor = model.geom("floor").id
+        geoms = [
+            {
+                "body": int(model.geom_bodyid[i]) - 1,  # -1: part of the course
+                "shape": mujoco.mjtGeom(model.geom_type[i]).name.removeprefix("mjGEOM_"),
+                "size": model.geom_size[i].tolist(),
+                "position": model.geom_pos[i].tolist(),
+                "rotation": model.geom_quat[i].tolist(),
+            }
+            for i in range(model.ngeom)
+            if i != floor
+        ]
         return {
             "type": "world",
             "ants": len(self.envs),
-            "size": env.half_size * 2,
+            "course": self.course,
+            "size": (env.half_size * 2).tolist(),
             "targetRadius": TARGET_RADIUS,
             "dt": env.dt,
-            "geoms": [
-                {
-                    "body": int(model.geom_bodyid[i]) - 1,
-                    "shape": mujoco.mjtGeom(model.geom_type[i]).name.removeprefix("mjGEOM_"),
-                    "size": model.geom_size[i].tolist(),
-                    "position": model.geom_pos[i].tolist(),
-                    "rotation": model.geom_quat[i].tolist(),
-                }
-                for i in range(model.ngeom)
-                if i != floor
-            ],
+            "geoms": [g for g in geoms if g["body"] >= 0],
+            "props": [g for g in geoms if g["body"] < 0],
+        }
+
+    @staticmethod
+    def course_list() -> dict:
+        """Names and plans of the courses, for the picker."""
+        width = settings.DEFAULTS["arena_size"]
+        plans = {name: lay_out(name, width) for name in COURSES}
+        return {
+            name: {
+                "label": course.label,
+                "help": course.help,
+                "half": plans[name].half.tolist(),
+                "pillars": plans[name].pillars.tolist(),
+                "pillarRadius": PILLAR_RADIUS,
+                "slabs": plans[name].slabs.tolist(),
+            }
+            for name, course in COURSES.items()
         }
 
     def status(self) -> dict:
@@ -248,6 +294,12 @@ class Studio:
             "run": self.run,
             "runs": sorted(p.parent.name for p in RUNS_DIR.glob("*/settings.json")),
             "training": self.training,
+            "trainedOn": self.info["course"],
+            "parent": self.info["parent"],
+            "course": self.course,
+            "scores": self.scores(),
+            "testing": bool(self.test and not self.test.done()),
+            "tally": self.tally,
             "snapshots": [snapshot_step(p) for p in snapshots(self.run_dir)],
             "shown": self.brain.step if self.brain else None,
             "pinned": self.pinned is not None,
@@ -270,7 +322,7 @@ class Studio:
         rows, _ = self.read_metrics()
         controls = {name: vars(s) for name, s in settings.SETTINGS.items()}
         return [
-            {"type": "controls", "controls": controls},
+            {"type": "controls", "controls": controls, "courses": self.course_list()},
             self.world(),
             {"type": "metrics", "reset": True, "rows": rows},
             self.status(),
@@ -312,8 +364,15 @@ class Studio:
                 self.stop_training()
             case {"type": "open_run", "name": str(name)}:
                 self.open_run(name)
-            case {"type": "new_run", "name": str(name)}:
-                self.new_run(name)
+            case {
+                "type": "new_run", "name": str(name), "course": str(course),
+                "parent": str() | None as parent,
+            }:
+                self.new_run(name, course, parent)
+            case {"type": "course", "name": str(name)} if name in COURSES:
+                self.set_course(name)
+            case {"type": "test"}:
+                self.start_test()
             case _:
                 raise Problem("The app sent something the server does not understand")
         if (self.envs[0].model, len(self.envs)) != world:
@@ -385,6 +444,8 @@ def create_app(studio: Studio) -> Starlette:
         yield
         for task in tasks:
             task.cancel()
+        if studio.test:
+            studio.test.cancel()
         if studio.trainer and studio.trainer.poll() is None:
             print("Saving and stopping training...")
             studio.trainer.send_signal(signal.SIGINT)

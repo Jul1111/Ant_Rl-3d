@@ -1,8 +1,13 @@
 """Where runs are stored, and how their files are named."""
 
 import fcntl
+import json
 import re
+import shutil
 from pathlib import Path
+
+import settings
+from courses import COURSES
 
 RUNS_DIR = Path(__file__).parent / "runs"
 
@@ -46,3 +51,34 @@ def is_training(run_dir: Path) -> bool:
         return True
     file.close()
     return False
+
+
+def create_run(name: str, course: str, values: dict[str, float], parent: str | None = None) -> Path:
+    """Prepares a run. With a parent, it starts from a copy of that run's newest network."""
+    folder = run_folder(name)
+    if folder.exists():
+        raise ValueError(f"{name} already exists. Choose another name")
+    if course not in COURSES:
+        raise ValueError(f"There is no course called {course}")
+    source = None
+    if parent is not None:
+        trained = snapshots(run_folder(parent))
+        if not trained:
+            raise ValueError(f"{parent} has not been trained yet")
+        source = trained[-1]
+    folder.mkdir(parents=True)
+    settings.write(folder / "settings.json", values)
+    (folder / "run.json").write_text(json.dumps({"course": course, "parent": parent}))
+    if source:
+        shutil.copytree(source, folder / "snapshots" / "step_0000000000")
+    return folder
+
+
+def run_info(run_dir: Path) -> dict:
+    """The course a run trains on, and the run it was copied from."""
+    try:
+        info = json.loads((run_dir / "run.json").read_text())
+    except FileNotFoundError:  # made before there were several courses
+        info = {}
+    course = info.get("course")
+    return {"course": course if course in COURSES else "open", "parent": info.get("parent")}
