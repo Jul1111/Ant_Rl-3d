@@ -28,6 +28,7 @@ from brain import Brain, IncompatibleRun
 from common import (
     RUNS_DIR,
     create_run,
+    delete_run,
     is_training,
     nearest_snapshot,
     run_folder,
@@ -58,6 +59,7 @@ class Studio:
         self.trainer: subprocess.Popen | None = None
         self.trainer_run = ""
         self.test: asyncio.Task | None = None
+        self.test_run = ""
         self.speed = 1
         self.world = World()
         self.open_run(run)
@@ -90,6 +92,27 @@ class Studio:
             raise Problem(str(error)) from error
         self.open_run(name)
 
+    def delete_run(self, name: str) -> None:
+        if name != self.run:  # the page was out of date: never delete something else
+            raise Problem(f"{name} is no longer the open brain. Open it to delete it")
+        if not self.run_dir.exists():
+            raise Problem(f"{name} has nothing to delete")
+        if self.training:
+            raise Problem(f"{name} is training. Pause it before deleting it")
+        if self.testing and self.test_run == name:
+            raise Problem(f"{name} is being tested. Wait for the scores before deleting it")
+        delete_run(self.run_dir)
+        remaining = self.runs()
+        self.open_run(remaining[0] if remaining else "arena")
+
+    @staticmethod
+    def runs() -> list[str]:
+        return sorted(p.parent.name for p in RUNS_DIR.glob("[!.]*/settings.json"))
+
+    @property
+    def testing(self) -> bool:
+        return self.test is not None and not self.test.done()
+
     def set_course(self, course: str) -> None:
         """Changes where the ants on screen walk. Training stays on the run's own course."""
         self.course = course
@@ -97,13 +120,14 @@ class Studio:
         self.restart_episodes()
 
     def start_test(self) -> None:
-        if self.test and not self.test.done():
+        if self.testing:
             raise Problem("A test is already running")
         if not snapshots(self.run_dir):
             raise Problem("Train this ant first, then test it")
         if self.unusable:
             raise Problem(self.unusable)
         path = nearest_snapshot(snapshots(self.run_dir), self.pinned)
+        self.test_run = self.run
         self.test = asyncio.create_task(self.run_test(self.run, self.run_dir, snapshot_step(path)))
 
     async def run_test(self, run: str, run_dir: Path, step: int) -> None:
@@ -165,7 +189,8 @@ class Studio:
             raise Problem("Training was started in a terminal. Stop it there with Ctrl-C")
 
     def trainer_problem(self) -> str | None:
-        if self.trainer is None or self.trainer.poll() in (None, 0):
+        # Pausing while it is still loading ends it with the signal itself: not a problem.
+        if self.trainer is None or self.trainer.poll() in (None, 0, -signal.SIGINT):
             return None
         self.trainer = None
         return f"Training stopped unexpectedly. Details are in runs/{self.trainer_run}/train.log"
@@ -208,6 +233,10 @@ class Studio:
             if run_dir == self.run_dir:
                 self.unusable = str(error)
             raise Problem(str(error)) from error
+        except FileNotFoundError:
+            if run_dir.exists():
+                raise
+            return  # deleted while it was loading
         # The person may have picked something else while this was loading.
         if (run_dir, pinned) == (self.run_dir, self.pinned):
             self.brain, self.brain_file = brain, wanted
@@ -293,14 +322,15 @@ class Studio:
         return {
             "type": "status",
             "run": self.run,
-            "runs": sorted(p.parent.name for p in RUNS_DIR.glob("*/settings.json")),
+            "runs": self.runs(),
+            "saved": self.run_dir.exists(),
             "training": self.training,
             "trainedOn": self.info["course"],
             "parent": self.info["parent"],
             "parentStep": self.info["parent_step"],
             "course": self.course,
             "scores": self.scores(),
-            "testing": bool(self.test and not self.test.done()),
+            "testing": self.testing,
             "tally": self.tally,
             "snapshots": [snapshot_step(p) for p in snapshots(self.run_dir)],
             "shown": self.brain.step if self.brain else None,
@@ -369,6 +399,8 @@ class Studio:
                 "parent": str() | None as parent, "step": int() | None as step,
             }:
                 self.new_run(name, course, parent, step)
+            case {"type": "delete_run", "name": str(name)}:
+                self.delete_run(name)
             case {"type": "course", "name": str(name)} if name in COURSES:
                 self.set_course(name)
             case {"type": "test"}:

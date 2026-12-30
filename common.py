@@ -94,6 +94,14 @@ def create_run(
     return folder
 
 
+def delete_run(run_dir: Path) -> None:
+    """Deletes a run for good. The caller checks that nothing is using it."""
+    # Renamed first, so that a half-deleted run is never listed or opened.
+    doomed = run_dir.with_name(f".deleted-{run_dir.name}")
+    run_dir.rename(doomed)
+    shutil.rmtree(doomed)
+
+
 def run_info(run_dir: Path) -> dict:
     """The course a run trains on, and the run it was copied from."""
     try:
