@@ -30,6 +30,7 @@ from common import RUNS_DIR, is_training, run_folder, snapshot_step, snapshots
 
 ROOT = Path(__file__).parent
 SPEEDS = (0.25, 1, 2)
+MAX_ANTS = 20
 PUSH_SPEED = 4.0  # m/s added sideways by a push
 
 
@@ -44,14 +45,17 @@ def load_policy(path: Path) -> tuple[PPO, VecNormalize]:
 
 
 class Studio:
-    """One simulated ant shown to every connected browser, and the trainer behind it."""
+    """The ants shown to every connected browser, and the trainer behind them.
+
+    Each ant has its own platform, and all of them are driven by the same network.
+    """
 
     def __init__(self, run: str):
         self.clients: set[WebSocket] = set()
         self.trainer: subprocess.Popen | None = None
         self.trainer_run = ""
         self.speed = 1
-        self.env = AntArena()
+        self.envs = [AntArena()]
         self.open_run(run)
 
     # Runs and training
@@ -67,8 +71,9 @@ class Studio:
         self.shown: Path | None = None
         self.pinned: int | None = None  # step of the snapshot being watched, None = newest
         self.metrics_offset = 0
-        self.env.configure(self.settings)
-        self.restart_episode()
+        for env in self.envs:
+            env.configure(self.settings)
+        self.restart_episodes()
 
     def new_run(self, name: str) -> None:
         try:
@@ -117,15 +122,21 @@ class Studio:
     def change_settings(self, values: object) -> None:
         self.settings |= settings.validate(values)
         settings.write(self.run_dir / "settings.json", self.settings)
-        self.env.configure(self.settings)
-        if self.env.needs_rebuild:
-            self.restart_episode()
+        for env in self.envs:
+            env.configure(self.settings)
+        if self.envs[0].needs_rebuild:
+            self.restart_episodes()
 
     # Simulation
 
-    def restart_episode(self) -> None:
-        self.observation, _ = self.env.reset()
-        self.jumped = True
+    def restart_episodes(self) -> None:
+        self.observations = [env.reset()[0] for env in self.envs]
+        self.jumped = [True] * len(self.envs)
+
+    def set_ant_count(self, count: int) -> None:
+        self.envs = self.envs[:count]
+        self.envs += [AntArena(self.settings) for _ in range(count - len(self.envs))]
+        self.restart_episodes()
 
     def wanted_snapshot(self) -> Path | None:
         available = snapshots(self.run_dir)
@@ -143,45 +154,43 @@ class Studio:
                 self.policy, self.shown = policy, path
 
     def tick(self) -> dict:
-        action = np.zeros(8)
+        actions = np.zeros((len(self.envs), 8))
         if self.policy:
             model, normalize = self.policy
-            action, _ = model.predict(
-                normalize.normalize_obs(self.observation), deterministic=True
-            )
-        self.observation, _, terminated, truncated, info = self.env.step(action)
-        frame = {
-            "type": "frame",
-            "bodies": np.hstack([self.env.data.xpos[1:], self.env.data.xquat[1:]])
-            .ravel().round(4).tolist(),
-            "target": self.env.target.round(3).tolist(),
-            "reached": self.env.targets_reached,
-            "jumped": self.jumped,
-        }
-        self.jumped = False
-        if terminated or truncated:
-            result = info["episode_result"]
-            frame["ended"] = (
-                "fell" if result["fell"] else "flipped" if result["flipped"] else "time"
-            )
-            self.restart_episode()
-        return frame
+            batch = normalize.normalize_obs(np.stack(self.observations))
+            actions, _ = model.predict(batch, deterministic=True)
+        ants = []
+        for i, env in enumerate(self.envs):
+            self.observations[i], _, terminated, truncated, _ = env.step(actions[i])
+            pose = np.hstack([env.data.xpos[1:], env.data.xquat[1:]])
+            ants.append({
+                "bodies": pose.ravel().round(4).tolist(),
+                "target": env.target.round(3).tolist(),
+                "jumped": self.jumped[i],
+            })
+            self.jumped[i] = terminated or truncated
+            if self.jumped[i]:
+                self.observations[i], _ = env.reset()
+        return {"type": "frame", "ants": ants}
 
     def push(self) -> None:
-        angle = self.env.np_random.uniform(-math.pi, math.pi)
-        self.env.data.qvel[:2] += PUSH_SPEED * np.array([math.cos(angle), math.sin(angle)])
+        for env in self.envs:
+            angle = env.np_random.uniform(-math.pi, math.pi)
+            env.data.qvel[:2] += PUSH_SPEED * np.array([math.cos(angle), math.sin(angle)])
 
     # Messages
 
     def world(self) -> dict:
         """Shapes to draw, taken from the physics model so that both always agree."""
-        model = self.env.model
+        env = self.envs[0]
+        model = env.model
         floor = model.geom("floor").id
         return {
             "type": "world",
-            "size": self.env.half_size * 2,
+            "ants": len(self.envs),
+            "size": env.half_size * 2,
             "targetRadius": TARGET_RADIUS,
-            "dt": self.env.dt,
+            "dt": env.dt,
             "geoms": [
                 {
                     "body": int(model.geom_bodyid[i]) - 1,
@@ -205,6 +214,7 @@ class Studio:
             "shown": snapshot_step(self.shown) if self.shown else None,
             "pinned": self.pinned is not None,
             "speed": self.speed,
+            "ants": len(self.envs),
             "settings": self.settings,
         }
 
@@ -237,13 +247,18 @@ class Studio:
                 self.clients.discard(client)
 
     async def handle(self, message: dict) -> None:
-        run, shape = self.run, self.env.model
+        run, world = self.run, (self.envs[0].model, len(self.envs))
         match message:
             case {"type": "settings", "values": values}:
                 self.change_settings(values)
-            case {"type": "target", "x": int() | float() as x, "y": int() | float() as y}:
+            case {
+                "type": "target", "ant": int(ant),
+                "x": int() | float() as x, "y": int() | float() as y,
+            } if 0 <= ant < len(self.envs):
                 if math.isfinite(x) and math.isfinite(y):
-                    self.env.place_target([x, y])
+                    self.envs[ant].place_target([x, y])
+            case {"type": "ants", "count": int(count)} if 1 <= count <= MAX_ANTS:
+                self.set_ant_count(count)
             case {"type": "watch", "step": int() | None as step}:
                 self.pinned = step
                 await self.update_policy()
@@ -252,7 +267,7 @@ class Studio:
             case {"type": "push"}:
                 self.push()
             case {"type": "restart"}:
-                self.restart_episode()
+                self.restart_episodes()
             case {"type": "train"}:
                 self.start_training()
             case {"type": "pause"}:
@@ -263,7 +278,7 @@ class Studio:
                 self.new_run(name)
             case _:
                 raise Problem("The app sent something the server does not understand")
-        if self.env.model is not shape:
+        if (self.envs[0].model, len(self.envs)) != world:
             await self.broadcast(self.world())
         if self.run != run:
             rows, self.metrics_offset = self.read_metrics()
@@ -280,7 +295,7 @@ class Studio:
                 continue
             await self.broadcast(self.tick())
             now = time.perf_counter()
-            next_tick = max(next_tick + self.env.dt / self.speed, now - 0.05)
+            next_tick = max(next_tick + self.envs[0].dt / self.speed, now - 0.05)
             await asyncio.sleep(max(0, next_tick - now))
 
     async def report(self) -> None:

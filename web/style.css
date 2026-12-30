@@ -34,7 +34,7 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--sheet); }
 .quiet:hover { background: none; text-decoration-color: currentColor; }
 :focus-visible { outline: 3px solid var(--target); outline-offset: 2px; }
 
-.run { position: fixed; top: var(--gap); left: var(--gap); width: 300px; display: grid; gap: 10px; justify-items: start; }
+.run { position: fixed; top: 0; left: 0; width: 330px; padding: 14px var(--gap) var(--gap); background: var(--sheet); border-radius: 0 0 6px 0; display: grid; gap: 10px; justify-items: start; }
 .run-row { display: flex; align-items: center; gap: 6px; margin-left: -4px; }
 #runs { max-width: 200px; padding: 0 4px; border: 0; background: none; font: 600 28px/1.2 "Barlow Semi Condensed", sans-serif; cursor: pointer; }
 #runs option { font-size: 15px; }
@@ -54,10 +54,11 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--sheet); }
 .group-note { font-size: 13px; color: var(--ink-soft); margin: -6px 0 12px; }
 
 .tools { position: fixed; left: var(--gap); bottom: calc(var(--timeline) + 16px); display: flex; flex-wrap: wrap; gap: 8px; }
-.speeds { display: flex; }
-.speeds button { border-radius: 0; padding: 0 11px; }
-.speeds button:first-child { border-radius: 4px 0 0 4px; }
-.speeds button:last-child { border-radius: 0 4px 4px 0; }
+.choices { display: flex; align-items: center; border-radius: 4px; overflow: clip; overflow-clip-margin: 6px; background: var(--sheet); }
+.choices button { border-radius: 0; padding: 0 11px; }
+.choices button:last-child { border-radius: 0 4px 4px 0; }
+.choices button:first-child { border-radius: 4px 0 0 4px; }
+.choices-label { padding: 0 6px 0 12px; }
 
 .timeline { position: fixed; inset: auto 0 0; height: var(--timeline); background: var(--ink); color: var(--sheet); display: flex; flex-direction: column; }
 .timeline-head { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 var(--gap); }
@@ -85,7 +86,8 @@ dialog input { height: 40px; padding: 0 10px; border: 1px solid var(--ink-soft);
 
 @media (max-width: 760px) {
   :root { --gap: 14px; }
-  .run { width: auto; max-width: 58vw; }
+  .run { width: auto; max-width: 62vw; }
+  #panel-toggle { background: var(--sheet); }
   #panel { width: min(308px, 86vw); }
   #curve-label { display: none; }
 }

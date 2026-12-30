@@ -18,10 +18,11 @@ Open <http://localhost:8000> and select **Start training**.
 
 ## What you can do
 
-- **Move the target:** click anywhere on the platform.
+- **Move the target:** click anywhere on a platform.
 - **Change the training:** adjust rewards, learning rate and exploration. Training picks up changes within seconds.
 - **Change the ant or its world:** leg length, platform width and gravity.
 - **Go back in time:** drag along the learning curve to watch the ant as it was at that point.
+- **Watch up to 20 ants at once:** each has its own platform and target, and all share the same network.
 - **Test its balance:** push it, or slow time down.
 - **Compare ideas:** each run keeps its own settings, history and snapshots.
 
@@ -29,12 +30,12 @@ Open <http://localhost:8000> and select **Start training**.
 
 ```mermaid
 flowchart LR
-    Browser["Browser<br>Three.js view and controls"] <-->|WebSocket| App["app.py<br>one ant at real speed"]
+    Browser["Browser<br>Three.js view and controls"] <-->|WebSocket| App["app.py<br>1 to 20 ants at real speed"]
     App -->|settings.json| Train["train.py<br>8 ants at full speed"]
     Train -->|snapshots and metrics| App
 ```
 
-Training runs in its own process, so it is never held to real-time speed. The app replays its newest snapshot.
+Training runs in its own process, so it is never held to real-time speed. The ants on screen are not the training ones, which move too fast to follow: they replay the newest snapshot at real speed.
 
 | File | Role |
 |---|---|

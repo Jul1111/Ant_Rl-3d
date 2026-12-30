@@ -7,6 +7,7 @@ const COLORS = { sky: 0xdce5e4, abyss: 0x2f5560, deck: "#f3f5f0", ink: "#12323a"
 const EDGE = 1;            // width of the striped border: targets are never placed there
 const THICKNESS = 0.6;
 const TRAIL_POINTS = 240;
+const GAP = 5;             // void between two platforms
 
 function deckTexture(size) {
   const px = Math.min(128, Math.floor(2048 / size));
@@ -54,7 +55,7 @@ export class ArenaView {
     this.renderer.shadowMap.enabled = true;
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.Fog(COLORS.sky, 30, 90);
-    this.camera = new THREE.PerspectiveCamera(42, 1, 0.1, 300);
+    this.camera = new THREE.PerspectiveCamera(42, 1, 0.1, 600);
     this.camera.up.set(0, 0, 1);
     this.camera.position.set(-7.5, -9, 6.5);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -63,22 +64,18 @@ export class ArenaView {
     this.controls.maxDistance = 45;
     this.follow = true;
     this.inset = { right: 0, bottom: 0 };
-    this.frames = [];
-    this.bodies = [];
+    this.arenas = [];
+    this.followed = 0;
 
     this.scene.add(this.#backdrop(), new THREE.HemisphereLight(0xffffff, 0x7d9a9e, 1.7));
     this.sun = new THREE.DirectionalLight(0xfff3dd, 1.9);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
-    Object.assign(this.sun.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, near: 1, far: 40 });
     this.sun.shadow.normalBias = 0.03;
     this.scene.add(this.sun, this.sun.target);
 
-    this.platform = new THREE.Group();
-    this.ant = new THREE.Group();
-    this.marker = this.#targetMarker();
-    this.trail = this.#trailLine();
-    this.scene.add(this.platform, this.ant, this.marker, this.trail);
+    this.world = new THREE.Group();
+    this.scene.add(this.world);
 
     this.#listenForClicks(canvas, onPlatformClick);
     addEventListener("resize", () => this.resize());
@@ -101,18 +98,18 @@ export class ArenaView {
     return this.sky;
   }
 
-  #targetMarker() {
+  #targetMarker(radius) {
     const group = new THREE.Group();
     const paint = new THREE.MeshBasicMaterial({ color: COLORS.target });
-    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.88, 1, 64), paint);
-    this.ring.position.z = 0.012;
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.88, 1, 64).scale(radius, radius, 1), paint);
+    ring.position.z = 0.012;
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.7).rotateX(Math.PI / 2), paint);
     pole.position.z = 0.85;
     const flagShape = new THREE.Shape([[0, 0], [0.62, -0.21], [0, -0.42]].map(([x, y]) => new THREE.Vector2(x, y)));
     const flag = new THREE.Mesh(new THREE.ShapeGeometry(flagShape).rotateX(Math.PI / 2),
       new THREE.MeshBasicMaterial({ color: COLORS.target, side: THREE.DoubleSide }));
     flag.position.z = 1.7;
-    group.add(this.ring, pole, flag);
+    group.add(ring, pole, flag);
     return group;
   }
 
@@ -134,64 +131,131 @@ export class ArenaView {
       if (!start || Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 5) return; // it was a drag
       ray.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), this.camera);
       const hit = ray.ray.intersectPlane(ground, new THREE.Vector3());
-      if (hit && Math.max(Math.abs(hit.x), Math.abs(hit.y)) < this.size / 2) onPlatformClick(hit.x, hit.y);
+      if (!hit) return;
+      this.arenas.forEach(({ group: { position } }, i) => {
+        const x = hit.x - position.x, y = hit.y - position.y;
+        if (Math.max(Math.abs(x), Math.abs(y)) > this.size / 2) return;
+        this.followed = i;
+        onPlatformClick(i, x, y);
+      });
     });
   }
 
-  setWorld({ size, geoms, targetRadius, dt }) {
+  setWorld({ ants, size, geoms, targetRadius, dt }) {
+    const sameLayout = ants === this.arenas.length;
     this.size = size;
     this.dt = dt * 1000;
-    for (const group of [this.platform, this.ant]) {
-      group.traverse((o) => { o.geometry?.dispose(); [o.material].flat().forEach((m) => { m?.map?.dispose(); m?.dispose(); }); });
-      group.clear();
-    }
+    this.world.traverse((o) => {
+      o.geometry?.dispose();
+      [o.material].flat().forEach((m) => { m?.map?.dispose(); m?.dispose(); });
+    });
+    this.world.clear();
 
+    // Every arena shares these, so twenty cost little more than one.
     const side = new THREE.MeshLambertMaterial({ color: COLORS.abyss });
     const top = new THREE.MeshLambertMaterial({ map: deckTexture(size) });
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(size, size, THICKNESS), [side, side, side, side, top, side]);
-    deck.position.z = -THICKNESS / 2;
-    deck.receiveShadow = true;
-    const column = new THREE.Mesh(new THREE.CylinderGeometry(size * 0.16, size * 0.1, 70, 4).rotateX(Math.PI / 2).rotateZ(Math.PI / 4), side);
-    column.position.z = -THICKNESS - 35;
-    this.platform.add(deck, column);
+    const deckShape = new THREE.BoxGeometry(size, size, THICKNESS);
+    const columnShape = new THREE.CylinderGeometry(size * 0.16, size * 0.1, 240, 4)
+      .rotateX(Math.PI / 2).rotateZ(Math.PI / 4);
+    const skin = new THREE.MeshStandardMaterial({ color: COLORS.ant, roughness: 0.45 });
+    const feet = new THREE.MeshStandardMaterial({ color: COLORS.feet, roughness: 0.45 });
+    const longest = Math.max(...geoms.map((g) => (g.shape === "CAPSULE" ? g.size[1] : 0)));
+    const parts = geoms.map((geom) => ({
+      geom, shape: shapeOf(geom), material: geom.size[1] > longest * 0.9 ? feet : skin,
+    }));
 
-    this.ring.scale.setScalar(targetRadius);
-    this.bodies = [];
-    for (const geom of geoms) {
-      const body = (this.bodies[geom.body] ??= new THREE.Group());
-      const isFoot = geom.shape === "CAPSULE" && geom.size[1] > 0.2 * geoms[1].size[1] / 0.1414;
-      const mesh = new THREE.Mesh(shapeOf(geom), new THREE.MeshStandardMaterial({ color: isFoot ? COLORS.feet : COLORS.ant, roughness: 0.45 }));
-      mesh.position.fromArray(geom.position);
-      mesh.quaternion.copy(quaternion(geom.rotation));
-      mesh.castShadow = true;
-      body.add(mesh);
+    const columns = Math.ceil(Math.sqrt(ants));
+    const rows = Math.ceil(ants / columns);
+    const pitch = size + GAP;
+    this.arenas = Array.from({ length: ants }, (_, i) => {
+      const group = new THREE.Group();
+      group.position.set((i % columns - (columns - 1) / 2) * pitch, (Math.floor(i / columns) - (rows - 1) / 2) * pitch, 0);
+      const deck = new THREE.Mesh(deckShape, [side, side, side, side, top, side]);
+      deck.position.z = -THICKNESS / 2;
+      deck.receiveShadow = true;
+      const column = new THREE.Mesh(columnShape, side);
+      column.position.z = -THICKNESS - 120;
+      const marker = this.#targetMarker(targetRadius);
+      const trail = this.#trailLine();
+      const bodies = [];
+      for (const { geom, shape, material } of parts) {
+        const body = (bodies[geom.body] ??= new THREE.Group());
+        const mesh = new THREE.Mesh(shape, material);
+        mesh.position.fromArray(geom.position);
+        mesh.quaternion.copy(quaternion(geom.rotation));
+        mesh.castShadow = true;
+        body.add(mesh);
+      }
+      group.add(deck, column, marker, trail, ...bodies.filter(Boolean));
+      this.world.add(group);
+      return { group, marker, trail, bodies, frames: [], trailPoints: [] };
+    });
+
+    this.span = Math.max(columns, rows) * pitch;
+    this.controls.maxDistance = Math.max(45, this.span * 2);
+    this.scene.fog.near = Math.max(30, this.span * 1.6);
+    this.scene.fog.far = this.scene.fog.near * 3;
+    if (!sameLayout) {
+      this.followed = 0;
+      this.setFollow(ants === 1);
+      this.reframe();
+    } else {
+      this.setFollow(this.follow);
     }
-    this.bodies.forEach((body) => this.ant.add(body));
-    this.frames = [];
   }
 
-  addFrame(frame, speed) {
-    const now = performance.now();
-    this.interval = this.dt / speed;
-    if (frame.jumped) { this.frames = []; this.trailPoints = []; }
-    this.frames.push({ time: now, bodies: frame.bodies });
-    if (this.frames.length > 2) this.frames.shift();
-    this.marker.position.set(...frame.target, 0);
+  // Follows one ant (the last one clicked), or shows every platform.
+  setFollow(follow) {
+    this.follow = follow;
+    // Shadows cover what is in view: sharp around one ant, wider over all of them.
+    const reach = follow ? 5 : this.span * 0.75;
+    const { camera } = this.sun.shadow;
+    Object.assign(camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: reach * 4 + 30 });
+    camera.updateProjectionMatrix();
+    this.sunHeight = reach * 2 + 6;
+  }
 
-    const [x, y, z] = frame.bodies;
-    this.trailPoints = [...(this.trailPoints ?? []), [x, y, z > 0 ? 0.015 : z]].slice(-TRAIL_POINTS);
-    const { geometry } = this.trail;
-    geometry.attributes.position.array.set(this.trailPoints.flat());
-    geometry.attributes.position.needsUpdate = true;
-    geometry.setDrawRange(0, this.trailPoints.length);
+  // Moves the camera to a good distance for what is being watched.
+  reframe() {
+    const distance = this.follow ? 13 : Math.max(this.span * 1.45, 24);
+    const focus = this.#focus();
+    this.controls.target.copy(focus);
+    this.camera.position.copy(focus).add(new THREE.Vector3(-0.56, -0.67, 0.6).setLength(distance));
+  }
+
+  #focus() {
+    const arena = this.arenas[this.followed];
+    if (!this.follow || !arena) return new THREE.Vector3();
+    const torso = arena.bodies[0].position.clone().add(arena.group.position);
+    return torso.setZ(Math.max(torso.z, -1.5));
+  }
+
+  addFrame({ ants }, speed) {
+    if (ants.length !== this.arenas.length) return; // sent just before the number changed
+    this.interval = this.dt / speed;
+    const now = performance.now();
+    ants.forEach(({ bodies, target, jumped }, i) => {
+      const arena = this.arenas[i];
+      if (jumped) { arena.frames = []; arena.trailPoints = []; }
+      arena.frames.push({ time: now, bodies });
+      if (arena.frames.length > 2) arena.frames.shift();
+      arena.marker.position.set(...target, 0);
+
+      const [x, y, z] = bodies;
+      arena.trailPoints.push([x, y, z > 0 ? 0.015 : z]);
+      if (arena.trailPoints.length > TRAIL_POINTS) arena.trailPoints.shift();
+      const { geometry } = arena.trail;
+      geometry.attributes.position.array.set(arena.trailPoints.flat());
+      geometry.attributes.position.needsUpdate = true;
+      geometry.setDrawRange(0, arena.trailPoints.length);
+    });
   }
 
   // The physics runs at 20 frames per second: blend between the last two for smooth motion.
-  #poseAnt() {
-    const [a, b = a] = this.frames;
+  #pose({ frames: [a, b = a], bodies }) {
     if (!a) return;
     const t = Math.min((performance.now() - b.time) / this.interval, 1);
-    this.bodies.forEach((body, n) => {
+    bodies.forEach((body, n) => {
       const i = n * 7;
       body.position.fromArray(a.bodies, i).lerp(new THREE.Vector3().fromArray(b.bodies, i), t);
       body.quaternion.copy(quaternion(a.bodies, i + 3)).slerp(quaternion(b.bodies, i + 3), t);
@@ -199,15 +263,14 @@ export class ArenaView {
   }
 
   #draw() {
-    this.#poseAnt();
-    const torso = this.bodies[0]?.position;
-    if (torso) {
-      const goal = this.follow ? torso.clone().setZ(Math.max(torso.z, -1.5)) : new THREE.Vector3();
-      const move = goal.sub(this.controls.target).multiplyScalar(0.08);
+    this.arenas.forEach((arena) => this.#pose(arena));
+    if (this.arenas.length) {
+      const focus = this.#focus();
+      const move = focus.clone().sub(this.controls.target).multiplyScalar(0.08);
       this.controls.target.add(move);
       this.camera.position.add(move);
-      this.sun.target.position.copy(torso);
-      this.sun.position.copy(torso).add(new THREE.Vector3(-6, 4, 14));
+      this.sun.target.position.copy(focus);
+      this.sun.position.copy(focus).add(new THREE.Vector3(-0.4, 0.27, 1).multiplyScalar(this.sunHeight));
     }
     this.controls.update();
     this.sky.position.copy(this.camera.position);

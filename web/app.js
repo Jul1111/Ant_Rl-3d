@@ -8,7 +8,7 @@ let socket, status, latest;
 const send = (message) => {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 };
-const view = new ArenaView($("scene"), (x, y) => send({ type: "target", x, y }));
+const view = new ArenaView($("scene"), (ant, x, y) => send({ type: "target", ant, x, y }));
 const panel = new Panel($("panel"), (values) => send({ type: "settings", values }));
 const curve = new Curve($("curve"));
 
@@ -16,7 +16,7 @@ const curve = new Curve($("curve"));
 
 const handlers = {
   controls: ({ controls }) => panel.build(controls),
-  world: (world) => view.setWorld(world),
+  world: (world) => { view.setWorld(world); showFollow(); },
   metrics: ({ rows, reset }) => {
     curve.add(rows, reset);
     latest = curve.rows.at(-1);
@@ -42,7 +42,7 @@ function summary({ training, snapshots }) {
 
 function showStatus(next) {
   status = next;
-  const { run, runs, training, snapshots, shown, pinned, speed, settings } = next;
+  const { run, runs, training, snapshots, shown, pinned, speed, ants, settings } = next;
   const names = [...new Set([run, ...runs])];
   if (names.join() !== [...$("runs").options].map((o) => o.value).join()) {
     $("runs").replaceChildren(...names.map((name) => new Option(name, name)));
@@ -52,6 +52,8 @@ function showStatus(next) {
   setText("train", training ? "Pause training" : snapshots.length ? "Resume training" : "Start training");
   $("train").disabled = false;
   document.querySelectorAll("[data-speed]").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.speed === speed));
+  document.querySelectorAll("[data-ants]").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.ants === ants));
+  const who = ants > 1 ? `${ants} ants` : "the ant";
   panel.update(settings);
 
   const end = Math.max(snapshots.at(-1) ?? 0, latest?.step ?? 0, 1);
@@ -61,8 +63,8 @@ function showStatus(next) {
   scrub.disabled = snapshots.length < 2;
   if (!scrubbing) scrub.value = pinned ? shown : end;
   setText("watching", shown === null ? "No training yet"
-    : shown === 0 ? "Watching the untrained ant"
-    : `Watching the ant after ${steps(shown)}`);
+    : shown === 0 ? `Watching ${who} before any training`
+    : `Watching ${who} after ${steps(shown)}`);
   $("newest").hidden = !pinned;
 }
 
@@ -98,10 +100,10 @@ $("train").addEventListener("click", () => {
 });
 $("push").addEventListener("click", () => send({ type: "push" }));
 $("restart").addEventListener("click", () => send({ type: "restart" }));
-$("follow").addEventListener("click", () => {
-  view.follow = !view.follow;
-  $("follow").setAttribute("aria-pressed", view.follow);
-});
+const showFollow = () => $("follow").setAttribute("aria-pressed", view.follow);
+$("follow").addEventListener("click", () => { view.setFollow(!view.follow); view.reframe(); showFollow(); });
+document.querySelectorAll("[data-ants]").forEach((button) =>
+  button.addEventListener("click", () => send({ type: "ants", count: +button.dataset.ants })));
 document.querySelectorAll("[data-speed]").forEach((button) =>
   button.addEventListener("click", () => send({ type: "speed", value: +button.dataset.speed })));
 
