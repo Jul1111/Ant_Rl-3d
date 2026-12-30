@@ -84,7 +84,7 @@ def trained(tmp_path, monkeypatch):
 
 def test_a_copy_keeps_what_was_learned_and_starts_counting_from_zero(trained):
     copy = common.create_run("second", "ice", DEFAULTS, parent="first")
-    assert common.run_info(copy) == {"course": "ice", "parent": "first"}
+    assert common.run_info(copy) == {"course": "ice", "parent": "first", "parent_step": 500_000}
     [snapshot] = common.snapshots(copy)
     assert common.snapshot_step(snapshot) == 0
     seen = np.random.default_rng(0).normal(size=(4, 33))
@@ -93,8 +93,21 @@ def test_a_copy_keeps_what_was_learned_and_starts_counting_from_zero(trained):
         common.create_run("second", "open", DEFAULTS)
 
 
+def test_a_copy_can_be_taken_from_an_earlier_moment(trained):
+    folder = trained.with_name("step_0000900000")
+    env = VecNormalize(DummyVecEnv([AntArena]))
+    PPO("MlpPolicy", env, seed=5, device="cpu").save(folder / "model.zip")
+    env.save(str(folder / "normalize.pkl"))
+    seen = np.random.default_rng(0).normal(size=(4, 33))
+    for step, original in ((500_000, trained), (None, folder)):
+        copy = common.create_run(f"copy-{step}", "beam", DEFAULTS, "first", step)
+        [snapshot] = common.snapshots(copy)
+        np.testing.assert_array_equal(Brain(snapshot).act(seen), Brain(original).act(seen))
+        assert common.run_info(copy)["parent_step"] == common.snapshot_step(original)
+
+
 def test_runs_made_before_courses_are_open_platform(tmp_path):
-    assert common.run_info(tmp_path) == {"course": "open", "parent": None}
+    assert common.run_info(tmp_path) == {"course": "open", "parent": None, "parent_step": None}
 
 
 def test_scores_are_repeatable(trained):

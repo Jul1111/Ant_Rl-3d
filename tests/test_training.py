@@ -69,6 +69,6 @@ def test_training_a_copy_on_another_course(tmp_path):
     copied = run_training(tmp_path, "--run", "copy", "--copy", "arena", "--course", "beam")
     assert copied.returncode == 0, copied.stderr
     run_dir = tmp_path / "runs" / "copy"
-    assert run_info(run_dir) == {"course": "beam", "parent": "arena"}
     steps = [snapshot_step(path) for path in snapshots(run_dir)]
+    assert run_info(run_dir) == {"course": "beam", "parent": "arena", "parent_step": steps[-1]}
     assert steps[0] == 0 and steps[-1] == snapshot_step(snapshots(tmp_path / "runs/arena")[-1])

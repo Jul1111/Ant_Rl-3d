@@ -64,9 +64,9 @@ def test_settings_are_clamped_saved_and_reshape_the_world(client):
 
 @pytest.mark.parametrize("text", [
     "not json", "[]", "3", '{"type": "unknown"}', '{"type": "speed", "value": 1000}',
-    '{"type": "new_run", "name": "../outside", "course": "open", "parent": null}',
-    '{"type": "new_run", "name": "x", "course": "nowhere", "parent": null}',
-    '{"type": "new_run", "name": "x", "course": "open", "parent": "missing"}',
+    '{"type": "new_run", "name": "../outside", "course": "open", "parent": null, "step": null}',
+    '{"type": "new_run", "name": "x", "course": "nowhere", "parent": null, "step": null}',
+    '{"type": "new_run", "name": "x", "course": "open", "parent": "missing", "step": null}',
     '{"type": "course", "name": "nowhere"}', '{"type": "test"}',
     '{"type": "open_run", "name": "/etc"}',
     '{"type": "target", "ant": 0, "x": "a", "y": 1}', '{"type": "ants", "count": 21}',

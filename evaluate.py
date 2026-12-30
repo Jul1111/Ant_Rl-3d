@@ -8,7 +8,7 @@ import numpy as np
 import settings
 from arena import AntArena
 from brain import Brain, IncompatibleRun
-from common import run_folder, snapshot_step, snapshots
+from common import nearest_snapshot, run_folder, snapshots
 from courses import COURSES
 
 
@@ -42,8 +42,7 @@ def main() -> None:
         available = snapshots(run_dir)
         if not available:
             p.error(f"{args.run} has not been trained yet")
-        wanted = snapshot_step(available[-1]) if args.step is None else args.step
-        brain = Brain(min(available, key=lambda path: abs(snapshot_step(path) - wanted)))
+        brain = Brain(nearest_snapshot(available, args.step))
     except (ValueError, IncompatibleRun) as error:
         p.error(str(error))
     values = settings.read(run_dir / "settings.json")
