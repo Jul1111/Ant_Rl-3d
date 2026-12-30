@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 import mujoco
 import numpy as np
+import torch
 import uvicorn
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
@@ -38,10 +39,36 @@ class Problem(Exception):
     """An error worth showing to the person using the app."""
 
 
-def load_policy(path: Path) -> tuple[PPO, VecNormalize]:
-    normalize = VecNormalize.load(str(path / "normalize.pkl"), DummyVecEnv([AntArena]))
-    normalize.training = False
-    return PPO.load(path / "model.zip", device="cpu"), normalize
+class Brain:
+    """A trained network with the observation scaling it was trained with."""
+
+    def __init__(self, snapshot: Path):
+        model = PPO.load(snapshot / "model.zip", device="cpu")
+        venv = DummyVecEnv([AntArena])
+        if model.observation_space.shape != venv.observation_space.shape:
+            raise Problem(
+                "This run was trained on an earlier version of the arena, where the ant "
+                "saw things differently. Create a new run to continue"
+            )
+        self.policy = model.policy
+        self.normalize = VecNormalize.load(str(snapshot / "normalize.pkl"), venv)
+        self.normalize.training = False
+        self.step = snapshot_step(snapshot)
+
+    @classmethod
+    def live(cls, run_dir: Path) -> "Brain":
+        """The network as of the last update. A snapshot supplies its structure."""
+        brain = cls(snapshots(run_dir)[-1])
+        data = torch.load(run_dir / "live.pt", weights_only=True)
+        brain.policy.load_state_dict(data["policy"])
+        brain.normalize.obs_rms.mean = data["mean"].numpy()
+        brain.normalize.obs_rms.var = data["var"].numpy()
+        brain.step = data["step"]
+        return brain
+
+    def act(self, observations: np.ndarray) -> np.ndarray:
+        batch = self.normalize.normalize_obs(observations)
+        return self.policy.predict(batch, deterministic=True)[0]
 
 
 class Studio:
@@ -67,8 +94,9 @@ class Studio:
             raise Problem(str(error)) from error
         self.run = name
         self.settings = settings.read(self.run_dir / "settings.json")
-        self.policy: tuple[PPO, VecNormalize] | None = None
-        self.shown: Path | None = None
+        self.brain: Brain | None = None
+        self.brain_file: tuple | None = None  # which file it came from, and its age
+        self.unusable: str | None = None  # why this run cannot be shown or resumed
         self.pinned: int | None = None  # step of the snapshot being watched, None = newest
         self.metrics_offset = 0
         for env in self.envs:
@@ -94,6 +122,8 @@ class Studio:
     def start_training(self) -> None:
         if self.training:
             return
+        if self.unusable:
+            raise Problem(self.unusable)
         if self.trainer and self.trainer.poll() is None:
             raise Problem("Another run is still training. Pause it first")
         command = [sys.executable, str(ROOT / "train.py"), "--run", self.run]
@@ -138,27 +168,35 @@ class Studio:
         self.envs += [AntArena(self.settings) for _ in range(count - len(self.envs))]
         self.restart_episodes()
 
-    def wanted_snapshot(self) -> Path | None:
-        available = snapshots(self.run_dir)
-        if not available:
-            return None
-        if self.pinned is None:
-            return available[-1]
-        return min(available, key=lambda path: abs(snapshot_step(path) - self.pinned))
-
-    async def update_policy(self) -> None:
-        path = self.wanted_snapshot()
-        if path and path != self.shown:
-            policy = await asyncio.to_thread(load_policy, path)
-            if path.parent.parent == self.run_dir:  # the run may have changed while loading
-                self.policy, self.shown = policy, path
+    async def update_brain(self) -> None:
+        """Loads the network to show: the live one, or the snapshot picked on the curve."""
+        run_dir, pinned = self.run_dir, self.pinned
+        available = snapshots(run_dir)
+        if not available or self.unusable:
+            return
+        live = run_dir / "live.pt"
+        if pinned is None and live.exists():
+            wanted, load = (live, live.stat().st_mtime_ns), lambda: Brain.live(run_dir)
+        else:
+            step = snapshot_step(available[-1]) if pinned is None else pinned
+            path = min(available, key=lambda path: abs(snapshot_step(path) - step))
+            wanted, load = (path, 0), lambda: Brain(path)
+        if wanted == self.brain_file:
+            return
+        try:
+            brain = await asyncio.to_thread(load)
+        except Problem as problem:
+            if run_dir == self.run_dir:
+                self.unusable = str(problem)
+            raise
+        # The person may have picked something else while this was loading.
+        if (run_dir, pinned) == (self.run_dir, self.pinned):
+            self.brain, self.brain_file = brain, wanted
 
     def tick(self) -> dict:
         actions = np.zeros((len(self.envs), 8))
-        if self.policy:
-            model, normalize = self.policy
-            batch = normalize.normalize_obs(np.stack(self.observations))
-            actions, _ = model.predict(batch, deterministic=True)
+        if self.brain:
+            actions = self.brain.act(np.stack(self.observations))
         ants = []
         for i, env in enumerate(self.envs):
             self.observations[i], _, terminated, truncated, _ = env.step(actions[i])
@@ -211,7 +249,7 @@ class Studio:
             "runs": sorted(p.parent.name for p in RUNS_DIR.glob("*/settings.json")),
             "training": self.training,
             "snapshots": [snapshot_step(p) for p in snapshots(self.run_dir)],
-            "shown": snapshot_step(self.shown) if self.shown else None,
+            "shown": self.brain.step if self.brain else None,
             "pinned": self.pinned is not None,
             "speed": self.speed,
             "ants": len(self.envs),
@@ -261,7 +299,7 @@ class Studio:
                 self.set_ant_count(count)
             case {"type": "watch", "step": int() | None as step}:
                 self.pinned = step
-                await self.update_policy()
+                await self.update_brain()
             case {"type": "speed", "value": value} if value in SPEEDS:
                 self.speed = value
             case {"type": "push"}:
@@ -304,7 +342,10 @@ class Studio:
             await asyncio.sleep(1)
             if not self.clients:
                 continue
-            await self.update_policy()
+            try:
+                await self.update_brain()
+            except Problem as problem:
+                await self.broadcast({"type": "problem", "text": str(problem)})
             rows, self.metrics_offset = self.read_metrics(self.metrics_offset)
             if rows:
                 await self.broadcast({"type": "metrics", "reset": False, "rows": rows})

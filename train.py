@@ -2,10 +2,12 @@
 
 import argparse
 import json
+import os
 from collections import deque
 from pathlib import Path
 
 import numpy as np
+import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.env_util import make_vec_env
@@ -35,6 +37,19 @@ class TrainingCallback(BaseCallback):
 
     def _on_rollout_start(self) -> None:
         self.apply_settings()
+        self.publish()
+
+    def publish(self) -> None:
+        """Hands the network to the app after every update, so it can be watched as it learns."""
+        scaling = self.training_env.obs_rms
+        tmp = self.run_dir / "live.tmp"
+        torch.save({
+            "step": self.num_timesteps,
+            "policy": self.model.policy.state_dict(),
+            "mean": torch.from_numpy(scaling.mean.copy()),
+            "var": torch.from_numpy(scaling.var.copy()),
+        }, tmp)
+        os.replace(tmp, self.run_dir / "live.pt")
 
     def apply_settings(self) -> None:
         wanted = settings.read(self.run_dir / "settings.json")
@@ -67,6 +82,7 @@ class TrainingCallback(BaseCallback):
             file.write(json.dumps({"step": self.num_timesteps} | metrics) + "\n")
 
     def _on_training_end(self) -> None:
+        self.publish()
         self.save()
 
     def save(self) -> None:

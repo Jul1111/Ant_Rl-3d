@@ -87,10 +87,11 @@ def test_a_push_moves_the_ant(client):
 
 def test_many_ants_share_one_network(client, tmp_path):
     env = VecNormalize(DummyVecEnv([AntArena]))
-    PPO("MlpPolicy", env, device="cpu").save(tmp_path / "model.zip")
-    env.save(str(tmp_path / "normalize.pkl"))
+    folder = tmp_path / "step_0000000000"
+    PPO("MlpPolicy", env, device="cpu").save(folder / "model.zip")
+    env.save(str(folder / "normalize.pkl"))
     studio = client.studio
-    studio.policy = app.load_policy(tmp_path)
+    studio.brain = app.Brain(folder)
 
     studio.set_ant_count(20)
     ants = studio.tick()["ants"]

@@ -64,6 +64,8 @@ function showStatus(next) {
   if (!scrubbing) scrub.value = pinned ? shown : end;
   setText("watching", shown === null ? "No training yet"
     : shown === 0 ? `Watching ${who} before any training`
+    : pinned ? `Watching ${who} after ${steps(shown)}`
+    : training ? `Live: ${who} at ${shown.toLocaleString("en")} steps`
     : `Watching ${who} after ${steps(shown)}`);
   $("newest").hidden = !pinned;
 }
@@ -122,7 +124,8 @@ $("scrub").addEventListener("keydown", (event) => {
   const move = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
   if (!move) return;
   event.preventDefault(); // one snapshot at a time, not one training step
-  const index = status.snapshots.indexOf(status.shown) + move;
+  // From the live network, going back means the newest snapshot.
+  const index = (status.pinned ? status.snapshots.indexOf(status.shown) : status.snapshots.length) + move;
   if (status.snapshots[index] !== undefined) send({ type: "watch", step: status.snapshots[index] });
 });
 $("newest").addEventListener("click", () => send({ type: "watch", step: null }));

@@ -32,10 +32,10 @@ Open <http://localhost:8000> and select **Start training**.
 flowchart LR
     Browser["Browser<br>Three.js view and controls"] <-->|WebSocket| App["app.py<br>1 to 20 ants at real speed"]
     App -->|settings.json| Train["train.py<br>8 ants at full speed"]
-    Train -->|snapshots and metrics| App
+    Train -->|network after each update, metrics| App
 ```
 
-Training runs in its own process, so it is never held to real-time speed. The ants on screen are not the training ones, which move too fast to follow: they replay the newest snapshot at real speed.
+Training runs in its own process, so it is never held to real-time speed. The ants on screen are not the training ones, which move too fast to follow: they run at real speed, with the network refreshed after each of its updates, every second or two.
 
 | File | Role |
 |---|---|
@@ -49,9 +49,9 @@ Training runs in its own process, so it is never held to real-time speed. The an
 
 The ant must reach a target, then the next one, for up to 50 seconds. The episode ends early if it falls off or flips over.
 
-- **Sees** 34 numbers: its height, orientation, joints and speeds, the target's direction and distance, and how close each edge is.
+- **Sees** 33 numbers, all from its own point of view: its height, tilt, joints and speeds, the target's direction and distance, and how much platform is left on each side.
 - **Controls** the torque of its 8 joints, 20 times per second.
-- **Earns** points for approaching and reaching targets and for staying upright. It loses points for effort and for falling.
+- **Earns** points for approaching and reaching targets and for staying upright. It loses points for effort, and for falling off or flipping over.
 
 The platform is a solid box. The standard `Ant-v5` floor is a MuJoCo plane, which is endless for the physics even where nothing is drawn, so an ant there can never fall.
 
