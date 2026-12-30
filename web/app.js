@@ -10,7 +10,9 @@ let socket, status, latest, courses = {};
 const send = (message) => {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 };
-const view = new ArenaView($("scene"), (ant, x, y) => send({ type: "target", ant, x, y }));
+const view = new ArenaView($("scene"),
+  (x, y) => send({ type: "target", x, y }),
+  () => followAnt(true));
 const panel = new Panel($("settings"), (values) => send({ type: "settings", values }));
 const courseList = new CourseList($("course-list"), (name) => send({ type: "course", name }));
 const curve = new Curve($("curve"));
@@ -189,7 +191,12 @@ $("test").addEventListener("click", () => { $("test").disabled = true; send({ ty
 $("push").addEventListener("click", () => send({ type: "push" }));
 $("restart").addEventListener("click", () => send({ type: "restart" }));
 const showFollow = () => $("follow").setAttribute("aria-pressed", view.follow);
-$("follow").addEventListener("click", () => { view.setFollow(!view.follow); view.reframe(); showFollow(); });
+function followAnt(on) {
+  view.setFollow(on);
+  view.reframe();
+  showFollow();
+}
+$("follow").addEventListener("click", () => followAnt(!view.follow));
 document.querySelectorAll("[data-ants]").forEach((button) =>
   button.addEventListener("click", () => send({ type: "ants", count: +button.dataset.ants })));
 document.querySelectorAll("[data-speed]").forEach((button) =>

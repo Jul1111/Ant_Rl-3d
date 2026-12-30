@@ -10,7 +10,7 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<canvas id="scene" aria-label="3D view of each ant on its platform. Click a platform to move its target."></canvas>
+<canvas id="scene" aria-label="3D view of the ants on their platform. Click the platform to send them there, or an ant to follow it."></canvas>
 
 <header class="brain">
   <label for="runs">Brain</label>
@@ -50,7 +50,7 @@
   <span class="choices" role="group" aria-label="Playback speed">
     <span class="choices-label" aria-hidden="true">Speed</span><button data-speed="0.25" aria-pressed="false">¼×</button><button data-speed="1" aria-pressed="true">1×</button><button data-speed="2" aria-pressed="false">2×</button>
   </span>
-  <button id="follow" aria-pressed="true" title="Zoom in on one ant: click its platform to choose it">Follow one ant</button>
+  <button id="follow" aria-pressed="true" title="Zoom in on one ant. You can also click an ant">Follow one ant</button>
   <button id="push" title="Shove every ant sideways to test its balance">Push</button>
   <button id="restart" title="Put every ant back at a new starting point">Restart</button>
 </div>

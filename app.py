@@ -23,7 +23,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import settings
-from arena import TARGET_RADIUS, AntArena
+from arena import TARGET_RADIUS, World
 from brain import Brain, IncompatibleRun
 from common import (
     RUNS_DIR,
@@ -50,7 +50,7 @@ class Problem(Exception):
 class Studio:
     """The ants shown to every connected browser, and the trainer behind them.
 
-    Each ant has its own platform, and all of them are driven by the same network.
+    The ants share one platform and one network, but not their targets.
     """
 
     def __init__(self, run: str):
@@ -59,7 +59,7 @@ class Studio:
         self.trainer_run = ""
         self.test: asyncio.Task | None = None
         self.speed = 1
-        self.envs = [AntArena()]
+        self.world = World()
         self.open_run(run)
 
     # Runs and training
@@ -78,8 +78,7 @@ class Studio:
         self.unusable: str | None = None  # why this run cannot be shown or resumed
         self.pinned: int | None = None  # step of the snapshot being watched, None = newest
         self.metrics_offset = 0
-        for env in self.envs:
-            env.configure(self.settings)
+        self.world.configure(self.settings)
         self.set_course(self.course)
 
     def new_run(self, name: str, course: str, parent: str | None, step: int | None) -> None:
@@ -94,8 +93,7 @@ class Studio:
     def set_course(self, course: str) -> None:
         """Changes where the ants on screen walk. Training stays on the run's own course."""
         self.course = course
-        for env in self.envs:
-            env.course = course
+        self.world.course = course
         self.restart_episodes()
 
     def start_test(self) -> None:
@@ -175,21 +173,19 @@ class Studio:
     def change_settings(self, values: object) -> None:
         self.settings |= settings.validate(values)
         settings.write(self.run_dir / "settings.json", self.settings)
-        for env in self.envs:
-            env.configure(self.settings)
-        if self.envs[0].needs_rebuild:
+        self.world.configure(self.settings)
+        if self.world.needs_rebuild:
             self.restart_episodes()
 
     # Simulation
 
     def restart_episodes(self) -> None:
-        self.observations = [env.reset()[0] for env in self.envs]
-        self.jumped = [True] * len(self.envs)
+        self.observations = self.world.reset()
+        self.jumped = [True] * len(self.world.ants)
         self.tally = {"targets": 0, "falls": 0, "flips": 0}
 
     def set_ant_count(self, count: int) -> None:
-        self.envs = self.envs[:count]
-        self.envs += [AntArena(self.settings, self.course) for _ in range(count - len(self.envs))]
+        self.world = World(self.settings, self.course, count)
         self.restart_episodes()
 
     async def update_brain(self) -> None:
@@ -217,38 +213,42 @@ class Studio:
             self.brain, self.brain_file = brain, wanted
 
     def tick(self) -> dict:
-        actions = np.zeros((len(self.envs), 8))
+        world = self.world
+        actions = np.zeros((len(world.ants), 8))
         if self.brain:
             actions = self.brain.act(np.stack(self.observations))
         ants = []
-        for i, env in enumerate(self.envs):
-            reached = env.targets_reached
-            self.observations[i], _, terminated, truncated, info = env.step(actions[i])
-            self.tally["targets"] += env.targets_reached - reached
-            pose = np.hstack([env.data.xpos[1:], env.data.xquat[1:]])
+        reached = [ant.targets_reached for ant in world.ants]
+        results = world.step(actions)
+        poses = np.hstack([world.data.xpos[1:], world.data.xquat[1:]])
+        poses = poses.reshape(len(world.ants), -1).round(4)
+        for i, (ant, result) in enumerate(zip(world.ants, results, strict=True)):
+            self.observations[i], _, terminated, truncated, info = result
+            self.tally["targets"] += ant.targets_reached - reached[i]
             ants.append({
-                "bodies": pose.ravel().round(4).tolist(),
-                "target": env.target.round(3).tolist(),
+                "bodies": poses[i].tolist(),
+                "target": ant.target.round(3).tolist(),
                 "jumped": self.jumped[i],
             })
             self.jumped[i] = terminated or truncated
             if self.jumped[i]:
                 self.tally["falls"] += info["episode_result"]["fell"]
                 self.tally["flips"] += info["episode_result"]["flipped"]
-                self.observations[i], _ = env.reset()
+                self.observations[i] = world.restart(ant)
         return {"type": "frame", "ants": ants}
 
     def push(self) -> None:
-        for env in self.envs:
-            angle = env.np_random.uniform(-math.pi, math.pi)
-            env.data.qvel[:2] += PUSH_SPEED * np.array([math.cos(angle), math.sin(angle)])
+        for ant in self.world.ants:
+            angle = self.world.rng.uniform(-math.pi, math.pi)
+            ant.qvel[:2] += PUSH_SPEED * np.array([math.cos(angle), math.sin(angle)])
 
     # Messages
 
-    def world(self) -> dict:
+    def world_message(self) -> dict:
         """Shapes to draw, taken from the physics model so that both always agree."""
-        env = self.envs[0]
-        model = env.model
+        world = self.world
+        model = world.model
+        per_ant = (model.nbody - 1) // len(world.ants)
         floor = model.geom("floor").id
         geoms = [
             {
@@ -259,15 +259,15 @@ class Studio:
                 "rotation": model.geom_quat[i].tolist(),
             }
             for i in range(model.ngeom)
-            if i != floor
+            if i != floor and model.geom_bodyid[i] <= per_ant  # one ant is enough to draw all
         ]
         return {
             "type": "world",
-            "ants": len(self.envs),
+            "ants": len(world.ants),
             "course": self.course,
-            "size": (env.half_size * 2).tolist(),
+            "size": (world.half_size * 2).tolist(),
             "targetRadius": TARGET_RADIUS,
-            "dt": env.dt,
+            "dt": world.dt,
             "geoms": [g for g in geoms if g["body"] >= 0],
             "props": [g for g in geoms if g["body"] < 0],
         }
@@ -306,7 +306,7 @@ class Studio:
             "shown": self.brain.step if self.brain else None,
             "pinned": self.pinned is not None,
             "speed": self.speed,
-            "ants": len(self.envs),
+            "ants": len(self.world.ants),
             "settings": self.settings,
         }
 
@@ -325,7 +325,7 @@ class Studio:
         controls = {name: vars(s) for name, s in settings.SETTINGS.items()}
         return [
             {"type": "controls", "controls": controls, "courses": self.course_list()},
-            self.world(),
+            self.world_message(),
             {"type": "metrics", "reset": True, "rows": rows},
             self.status(),
         ]
@@ -339,16 +339,14 @@ class Studio:
                 self.clients.discard(client)
 
     async def handle(self, message: dict) -> None:
-        run, world = self.run, (self.envs[0].model, len(self.envs))
+        run, model = self.run, self.world.model
         match message:
             case {"type": "settings", "values": values}:
                 self.change_settings(values)
-            case {
-                "type": "target", "ant": int(ant),
-                "x": int() | float() as x, "y": int() | float() as y,
-            } if 0 <= ant < len(self.envs):
+            case {"type": "target", "x": int() | float() as x, "y": int() | float() as y}:
                 if math.isfinite(x) and math.isfinite(y):
-                    self.envs[ant].place_target([x, y])
+                    for ant in self.world.ants:
+                        ant.place_target([x, y])
             case {"type": "ants", "count": int(count)} if 1 <= count <= MAX_ANTS:
                 self.set_ant_count(count)
             case {"type": "watch", "step": int() | None as step}:
@@ -377,8 +375,8 @@ class Studio:
                 self.start_test()
             case _:
                 raise Problem("The app sent something the server does not understand")
-        if (self.envs[0].model, len(self.envs)) != world:
-            await self.broadcast(self.world())
+        if self.world.model is not model:
+            await self.broadcast(self.world_message())
         if self.run != run:
             rows, self.metrics_offset = self.read_metrics()
             await self.broadcast({"type": "metrics", "reset": True, "rows": rows})
@@ -394,7 +392,7 @@ class Studio:
                 continue
             await self.broadcast(self.tick())
             now = time.perf_counter()
-            next_tick = max(next_tick + self.envs[0].dt / self.speed, now - 0.05)
+            next_tick = max(next_tick + self.world.dt / self.speed, now - 0.05)
             await asyncio.sleep(max(0, next_tick - now))
 
     async def report(self) -> None:
