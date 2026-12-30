@@ -72,3 +72,36 @@ def test_body_and_platform_change_at_the_next_reset():
     env.reset()
     assert env.half_size == 10
     assert env.model.opt.gravity[2] == -1.6
+
+
+def test_the_ant_sees_the_same_thing_whichever_way_it_faces():
+    env = AntArena()
+    seen = []
+    for heading in np.linspace(-3, 3, 7):
+        env.reset(seed=0)
+        env.data.qpos[:3] = 0, 0, 0.75
+        env.data.qpos[3:7] = np.cos(heading / 2), 0, 0, np.sin(heading / 2)
+        env.data.qvel[:2] = np.cos(heading), np.sin(heading)
+        env.target = 4 * np.array([np.cos(heading + 1), np.sin(heading + 1)])
+        seen.append(env._observe()[:29])  # all but the edges of the square platform
+    np.testing.assert_allclose(seen, np.tile(seen[0], (7, 1)), atol=1e-9)
+
+
+def test_edges_are_measured_along_the_ants_own_directions():
+    env = AntArena()  # 14 m wide
+    env.reset(seed=0)
+    put(env, 5, 0)
+    env.data.qpos[3:7] = np.cos(np.pi / 4), 0, 0, np.sin(np.pi / 4)  # facing +y
+    ahead, left, behind, right = env._observe()[-4:] * 3
+    assert [ahead, left, behind] == pytest.approx([3, 3, 3])  # 7, 12 and 7 m, capped at 3
+    assert right == pytest.approx(2)
+
+
+def test_flipping_over_ends_the_episode_and_costs_points():
+    env = AntArena()
+    env.reset(seed=0)
+    put(env, 0, 0)
+    env.data.qpos[3:7] = 0, 1, 0, 0  # on its back
+    _, reward, terminated, _, info = env.step(IDLE)
+    assert terminated and info["episode_result"]["flipped"]
+    assert reward < -env.settings["fall"] + 5

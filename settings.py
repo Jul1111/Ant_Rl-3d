@@ -25,7 +25,9 @@ SETTINGS = {
     "target": Setting("Rewards", "Target reached", 10, 0, 50, 1, "Points for touching a target"),
     "alive": Setting("Rewards", "Staying upright", 0.5, 0, 2, 0.1, "Points per step on its feet"),
     "energy": Setting("Rewards", "Energy cost", 0.25, 0, 2, 0.05, "Points lost for hard pushes"),
-    "fall": Setting("Rewards", "Fall penalty", 20, 0, 100, 5, "Points lost for falling off"),
+    "fall": Setting(
+        "Rewards", "Fall penalty", 20, 0, 100, 5, "Points lost for falling off or flipping over"
+    ),
     "learning_rate": Setting(
         "Learning", "Learning rate", 3e-4, 1e-5, 1e-3, 1e-5, "Size of each update to the network"
     ),

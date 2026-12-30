@@ -2,8 +2,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
+from app import Brain
 from common import is_training, lock_run, run_folder, snapshot_step, snapshots
 
 ROOT = Path(__file__).parent.parent
@@ -51,3 +53,12 @@ def test_train_then_resume(tmp_path):
     resumed = run_training(tmp_path, "--resume")
     assert resumed.returncode == 0, resumed.stderr
     assert snapshot_step(snapshots(run_dir)[-1]) > before
+
+
+def test_live_network_matches_the_final_snapshot(tmp_path):
+    assert run_training(tmp_path).returncode == 0
+    run_dir = tmp_path / "runs" / "arena"
+    live, saved = Brain.live(run_dir), Brain(snapshots(run_dir)[-1])
+    assert live.step == saved.step > 0
+    observations = np.random.default_rng(0).normal(size=(5, 33))
+    np.testing.assert_allclose(live.act(observations), saved.act(observations), rtol=1e-5)

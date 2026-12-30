@@ -44,15 +44,15 @@ def build_model(leg_length: float, arena_size: float) -> mujoco.MjModel:
 
 class AntArena(gym.Env):
     """
-    Observation (34): height, orientation, joints, velocities (27, as in Ant-v5),
-    direction and distance of the target (3), distance to each platform edge (4).
+    Observation (33): height, tilt, joints and velocities (26), direction and distance of the
+    target (3), platform left ahead, to the left, behind and to the right (4).
     Action (8): torque on each joint, from -1 to 1.
     """
 
     metadata = {"render_modes": []}
 
     def __init__(self, settings: dict[str, float] | None = None):
-        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (34,), np.float64)
+        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (33,), np.float64)
         self.action_space = gym.spaces.Box(-1, 1, (8,), np.float32)
         self.settings = dict(DEFAULTS)
         self.target = np.zeros(2)
@@ -129,16 +129,36 @@ class AntArena(gym.Env):
         return self._observe(), {}
 
     def _observe(self) -> np.ndarray:
+        # Everything is seen from the ant's own heading. In world directions, it would have to
+        # learn to walk again for each way it can face.
+        turn = np.zeros(9)
+        mujoco.mju_quat2Mat(turn, self.data.qpos[3:7])
+        rotation = turn.reshape(3, 3)
+        heading = np.arctan2(rotation[1, 0], rotation[0, 0])
+        forward = np.array([np.cos(heading), np.sin(heading)])
+        left = np.array([-forward[1], forward[0]])
+
         to_target = self.target - self.position
         distance = np.linalg.norm(to_target)
-        edges = np.concatenate([self.half_size - self.position, self.half_size + self.position])
+        velocity = self.data.qvel[:2]
+        edges = [self._distance_to_edge(d) for d in (forward, left, -forward, -left)]
         return np.concatenate([
-            self.data.qpos[2:],
-            self.data.qvel,
-            to_target / max(distance, 1e-6),
+            self.data.qpos[2:3],
+            rotation[2],  # which way is up, for the ant
+            self.data.qpos[7:],
+            [velocity @ forward, velocity @ left],
+            self.data.qvel[2:],
+            [to_target @ forward / max(distance, 1e-6), to_target @ left / max(distance, 1e-6)],
             [min(distance, 5) / 5],
             np.clip(edges, -1, 3) / 3,
         ])
+
+    def _distance_to_edge(self, direction: np.ndarray) -> float:
+        """Metres of platform left in a direction; negative once past the edge."""
+        if np.abs(self.position).max() > self.half_size:
+            return -1.0
+        speed = np.maximum(np.abs(direction), 1e-6)
+        return float(((self.half_size - self.position * np.sign(direction)) / speed).min())
 
     def step(self, action):
         s = self.settings
@@ -162,7 +182,7 @@ class AntArena(gym.Env):
         fell = bool(self.data.qpos[2] < -FALL_DEPTH)
         broken = not (np.isfinite(self.data.qpos).all() and np.isfinite(self.data.qvel).all())
         flipped = not self.off_platform and not self.upright()
-        if fell:
+        if fell or flipped:
             reward -= s["fall"]
         terminated = fell or flipped or broken
         truncated = self.steps >= MAX_STEPS
@@ -171,5 +191,5 @@ class AntArena(gym.Env):
             info["episode_result"] = {
                 "targets": self.targets_reached, "fell": fell, "flipped": flipped and not fell
             }
-        observation = np.zeros(34) if broken else self._observe()
+        observation = np.zeros(33) if broken else self._observe()
         return observation, (0.0 if broken else float(reward)), terminated, truncated, info
