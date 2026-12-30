@@ -1,31 +1,17 @@
-"""Settings and helpers shared by train.py and watch.py."""
+"""Where runs are stored, and how their files are named."""
 
+import fcntl
+import re
 from pathlib import Path
-
-import gymnasium as gym
-import mujoco
 
 RUNS_DIR = Path(__file__).parent / "runs"
 
-# Reward = forward speed + staying upright - energy used - hard impacts.
-# Change these values, retrain, and see how the gait changes.
-ENV_KWARGS = dict(
-    forward_reward_weight=1.0,
-    healthy_reward=1.0,
-    ctrl_cost_weight=0.5,
-    contact_cost_weight=5e-4,
-    # Drops 78 contact-force values: 27 observations instead of 105, faster to learn.
-    include_cfrc_ext_in_observation=False,
-)
 
-# The camera follows the ant's body instead of staying at the start line.
-CAMERA = dict(
-    type=mujoco.mjtCamera.mjCAMERA_TRACKING, trackbodyid=1, distance=6.0, elevation=-25.0
-)
-
-
-def make_env(**kwargs) -> gym.Env:
-    return gym.make("Ant-v5", default_camera_config=CAMERA, **ENV_KWARGS, **kwargs)
+def run_folder(name: str) -> Path:
+    """Folder of a run. Names are restricted so they can never point outside runs/."""
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,39}", name):
+        raise ValueError("Use 1 to 40 letters, digits, - or _ for a run name")
+    return RUNS_DIR / name
 
 
 def snapshots(run_dir: Path) -> list[Path]:
@@ -35,3 +21,28 @@ def snapshots(run_dir: Path) -> list[Path]:
 
 def snapshot_step(path: Path) -> int:
     return int(path.name.removeprefix("step_"))
+
+
+def lock_run(run_dir: Path):
+    """Marks a run as training, or returns None if another process is training it.
+
+    Keep the returned file open: the lock disappears with the process, even after a crash.
+    """
+    run_dir.mkdir(parents=True, exist_ok=True)
+    file = (run_dir / "lock").open("a")
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        file.close()
+        return None
+    return file
+
+
+def is_training(run_dir: Path) -> bool:
+    if not (run_dir / "lock").exists():
+        return False
+    file = lock_run(run_dir)
+    if file is None:
+        return True
+    file.close()
+    return False

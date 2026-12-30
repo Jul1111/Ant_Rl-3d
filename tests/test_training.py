@@ -2,21 +2,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-import numpy as np
+import pytest
 
-from common import make_env, snapshot_step, snapshots
+from common import is_training, lock_run, run_folder, snapshot_step, snapshots
 
 ROOT = Path(__file__).parent.parent
-
-
-def test_environment_shapes():
-    env = make_env()
-    obs, _ = env.reset(seed=0)
-    assert obs.shape == (27,)
-    assert env.action_space.shape == (8,)
-    _, _, _, _, info = env.step(np.zeros(8, dtype=np.float32))
-    assert "x_velocity" in info
-    env.close()
 
 
 def test_snapshots_are_ordered_and_ignore_partial_writes(tmp_path):
@@ -25,9 +15,24 @@ def test_snapshots_are_ordered_and_ignore_partial_writes(tmp_path):
     assert [snapshot_step(p) for p in snapshots(tmp_path)] == [50_000, 100_000]
 
 
+@pytest.mark.parametrize("name", ["", "../x", "a/b", "/tmp", "-x", "a" * 41])
+def test_run_names_cannot_leave_the_runs_folder(name):
+    with pytest.raises(ValueError):
+        run_folder(name)
+
+
+def test_only_one_trainer_per_run(tmp_path):
+    assert not is_training(tmp_path)
+    lock = lock_run(tmp_path)
+    assert is_training(tmp_path)
+    assert lock_run(tmp_path) is None
+    lock.close()
+    assert not is_training(tmp_path)
+
+
 def run_training(tmp_path, *extra):
     # Runs a copy of the project so that runs/ is created in the temporary folder.
-    for name in ("common.py", "train.py"):
+    for name in ("arena.py", "common.py", "settings.py", "train.py"):
         (tmp_path / name).write_text((ROOT / name).read_text())
     command = [sys.executable, "train.py", "--envs", "2", "--steps", "4096", *extra]
     return subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=180)
@@ -36,7 +41,7 @@ def run_training(tmp_path, *extra):
 def test_train_then_resume(tmp_path):
     first = run_training(tmp_path)
     assert first.returncode == 0, first.stderr
-    run_dir = tmp_path / "runs" / "ant"
+    run_dir = tmp_path / "runs" / "arena"
     before = snapshot_step(snapshots(run_dir)[-1])
 
     refused = run_training(tmp_path)

@@ -1,77 +1,125 @@
-"""Train the Ant with PPO."""
+"""Train the ant with PPO. Settings can be changed while it runs, from the app or by hand."""
 
 import argparse
+import json
+from collections import deque
 from pathlib import Path
 
+import numpy as np
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.env_util import make_vec_env
+from stable_baselines3.common.utils import set_random_seed
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
 
-from common import RUNS_DIR, make_env, snapshot_step, snapshots
+import settings
+from arena import AntArena
+from common import lock_run, run_folder, snapshot_step, snapshots
 
 
-class SnapshotCallback(BaseCallback):
-    """Saves the policy regularly so the viewer can load it, and logs walking speed."""
+class TrainingCallback(BaseCallback):
+    """Saves snapshots, logs results, and applies runs/<name>/settings.json when it changes."""
 
     def __init__(self, run_dir: Path, every: int):
         super().__init__()
-        self.dir = run_dir / "snapshots"
+        self.run_dir = run_dir
         self.every = every
         self.last_saved = 0
+        self.applied: dict[str, float] = {}
+        self.results = deque(maxlen=100)
 
     def _on_training_start(self) -> None:
-        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / "snapshots").mkdir(parents=True, exist_ok=True)
+        self.apply_settings()
         self.save()
+
+    def _on_rollout_start(self) -> None:
+        self.apply_settings()
+
+    def apply_settings(self) -> None:
+        wanted = settings.read(self.run_dir / "settings.json")
+        if wanted == self.applied:
+            return
+        self.training_env.env_method("configure", wanted)
+        self.model.lr_schedule = lambda _: wanted["learning_rate"]
+        self.model.ent_coef = wanted["exploration"]
+        self.applied = wanted
 
     def _on_step(self) -> bool:
         for info in self.locals["infos"]:
-            self.logger.record_mean("ant/forward_speed", info["x_velocity"])
+            if "episode_result" in info:
+                self.results.append(info["episode_result"])
         if self.num_timesteps - self.last_saved >= self.every:
             self.save()
         return True
+
+    def _on_rollout_end(self) -> None:
+        if not self.results:
+            return
+        metrics = {
+            "targets": float(np.mean([r["targets"] for r in self.results])),
+            "falls": float(np.mean([r["fell"] for r in self.results])),
+            "flips": float(np.mean([r["flipped"] for r in self.results])),
+        }
+        for name, value in metrics.items():
+            self.logger.record(f"ant/{name}", value)
+        with (self.run_dir / "metrics.jsonl").open("a") as file:
+            file.write(json.dumps({"step": self.num_timesteps} | metrics) + "\n")
 
     def _on_training_end(self) -> None:
         self.save()
 
     def save(self) -> None:
         self.last_saved = self.num_timesteps
-        final = self.dir / f"step_{self.num_timesteps:010d}"
+        folder = self.run_dir / "snapshots"
+        final = folder / f"step_{self.num_timesteps:010d}"
         if final.exists():
             return
-        # Write under a temporary name, then rename: the viewer never sees half a snapshot.
-        tmp = self.dir / f"tmp_{self.num_timesteps}"
+        # Write under a temporary name, then rename: readers never see half a snapshot.
+        tmp = folder / f"tmp_{self.num_timesteps}"
         tmp.mkdir(exist_ok=True)
-        self.model.save(tmp / "model.zip")
+        # The schedule is a local function and is set again at start, so it is not saved.
+        self.model.save(tmp / "model.zip", exclude=["lr_schedule"])
         self.training_env.save(str(tmp / "normalize.pkl"))
         tmp.rename(final)
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--run", default="ant", help="run name, saved in runs/<name>")
-    p.add_argument("--steps", type=int, default=5_000_000, help="steps to train for")
+    p.add_argument("--run", default="arena", help="run name, saved in runs/<name>")
+    p.add_argument("--steps", type=int, default=10_000_000, help="steps to train for")
     p.add_argument("--envs", type=int, default=8, help="ants simulated in parallel")
-    p.add_argument("--snapshot-every", type=int, default=50_000)
+    p.add_argument("--snapshot-every", type=int, default=100_000)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--resume", action="store_true", help="continue from the last snapshot")
     args = p.parse_args()
 
-    run_dir = RUNS_DIR / args.run
+    try:
+        run_dir = run_folder(args.run)
+    except ValueError as error:
+        p.error(str(error))
     existing = snapshots(run_dir)
     if existing and not args.resume:
         p.error(f"run '{args.run}' already exists: use --resume, or another --run name")
     if args.resume and not existing:
         p.error(f"run '{args.run}' has no snapshot to resume from")
 
-    venv = make_vec_env(
-        make_env, n_envs=args.envs, seed=args.seed, vec_env_cls=SubprocVecEnv
-    )
+    lock = lock_run(run_dir)
+    if lock is None:
+        p.error(f"run '{args.run}' is already training")
+    if not (run_dir / "settings.json").exists():
+        settings.write(run_dir / "settings.json", settings.DEFAULTS)
+
+    venv = make_vec_env(AntArena, n_envs=args.envs, seed=args.seed, vec_env_cls=SubprocVecEnv)
     if args.resume:
         last = existing[-1]
         print(f"Resuming '{args.run}' at step {snapshot_step(last):,}")
         env = VecNormalize.load(str(last / "normalize.pkl"), venv)
         model = PPO.load(last / "model.zip", env=env, device="cpu")
+        # Without a new seed, every resume would replay the same episodes.
+        seed = args.seed + snapshot_step(last)
+        set_random_seed(seed)
+        env.seed(seed)
     else:
         env = VecNormalize(venv, gamma=0.99)
         model = PPO(
@@ -80,7 +128,6 @@ def main() -> None:
             n_steps=max(8192 // args.envs, 1),
             batch_size=256,
             n_epochs=10,
-            learning_rate=3e-4,
             gamma=0.99,
             gae_lambda=0.95,
             clip_range=0.2,
@@ -91,17 +138,20 @@ def main() -> None:
             verbose=1,
         )
 
+    callback = TrainingCallback(run_dir, args.snapshot_every)
     try:
         model.learn(
             args.steps,
-            callback=SnapshotCallback(run_dir, args.snapshot_every),
+            callback=callback,
             tb_log_name="ppo",
             reset_num_timesteps=not args.resume,
         )
     except KeyboardInterrupt:
+        callback.save()
         print("\nStopped. Continue later with --resume.")
     finally:
         env.close()
+        lock.close()
 
 
 if __name__ == "__main__":
