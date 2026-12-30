@@ -34,7 +34,7 @@ button[aria-pressed="true"] { background: var(--ink); color: var(--sheet); }
 .quiet:hover { background: none; text-decoration-color: currentColor; }
 :focus-visible { outline: 3px solid var(--target); outline-offset: 2px; }
 
-.run { position: fixed; top: var(--gap); left: var(--gap); width: 300px; display: grid; gap: 10px; justify-items: start; }
+.run { position: fixed; top: 0; left: 0; width: 330px; padding: 14px var(--gap) var(--gap); background: var(--sheet); border-radius: 0 0 6px 0; display: grid; gap: 10px; justify-items: start; }
 .run-row { display: flex; align-items: center; gap: 6px; margin-left: -4px; }
 #runs { max-width: 200px; padding: 0 4px; border: 0; background: none; font: 600 28px/1.2 "Barlow Semi Condensed", sans-serif; cursor: pointer; }
 #runs option { font-size: 15px; }
@@ -86,7 +86,8 @@ dialog input { height: 40px; padding: 0 10px; border: 1px solid var(--ink-soft);
 
 @media (max-width: 760px) {
   :root { --gap: 14px; }
-  .run { width: auto; max-width: 58vw; }
+  .run { width: auto; max-width: 62vw; }
+  #panel-toggle { background: var(--sheet); }
   #panel { width: min(308px, 86vw); }
   #curve-label { display: none; }
 }
