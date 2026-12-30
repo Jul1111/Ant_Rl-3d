@@ -9,10 +9,16 @@ dependencies = [
     "stable-baselines3>=2.4",
     "tensorboard",
     "setuptools<81",
+    "starlette>=1.11.2",
+    "uvicorn>=0.58.0",
 ]
 
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = [
+    "httpx>=0.29.0",
+    "pytest",
+    "ruff",
+]
 
 [tool.ruff]
 line-length = 100
