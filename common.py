@@ -53,8 +53,24 @@ def is_training(run_dir: Path) -> bool:
     return False
 
 
-def create_run(name: str, course: str, values: dict[str, float], parent: str | None = None) -> Path:
-    """Prepares a run. With a parent, it starts from a copy of that run's newest network."""
+def nearest_snapshot(available: list[Path], step: int | None) -> Path:
+    """The snapshot closest to a step, or the newest one if no step is given."""
+    if step is None:
+        return available[-1]
+    return min(available, key=lambda path: abs(snapshot_step(path) - step))
+
+
+def create_run(
+    name: str,
+    course: str,
+    values: dict[str, float],
+    parent: str | None = None,
+    parent_step: int | None = None,
+) -> Path:
+    """Prepares a run. With a parent, it starts from a copy of that run's network.
+
+    The copy is taken at parent_step, or from the newest snapshot.
+    """
     folder = run_folder(name)
     if folder.exists():
         raise ValueError(f"{name} already exists. Choose another name")
@@ -65,10 +81,14 @@ def create_run(name: str, course: str, values: dict[str, float], parent: str | N
         trained = snapshots(run_folder(parent))
         if not trained:
             raise ValueError(f"{parent} has not been trained yet")
-        source = trained[-1]
+        source = nearest_snapshot(trained, parent_step)
     folder.mkdir(parents=True)
     settings.write(folder / "settings.json", values)
-    (folder / "run.json").write_text(json.dumps({"course": course, "parent": parent}))
+    (folder / "run.json").write_text(json.dumps({
+        "course": course,
+        "parent": parent,
+        "parent_step": snapshot_step(source) if source else None,
+    }))
     if source:
         shutil.copytree(source, folder / "snapshots" / "step_0000000000")
     return folder
@@ -81,4 +101,8 @@ def run_info(run_dir: Path) -> dict:
     except FileNotFoundError:  # made before there were several courses
         info = {}
     course = info.get("course")
-    return {"course": course if course in COURSES else "open", "parent": info.get("parent")}
+    return {
+        "course": course if course in COURSES else "open",
+        "parent": info.get("parent"),
+        "parent_step": info.get("parent_step"),
+    }

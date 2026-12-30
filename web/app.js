@@ -27,9 +27,10 @@ function practice(n) {
 
 const hasTrained = (snapshots) => (snapshots.at(-1) ?? 0) > 0;
 
-function lesson({ trainedOn, training, snapshots, parent }) {
+function lesson({ trainedOn, training, snapshots, parent, parentStep }) {
   const place = courses[trainedOn]?.label.toLowerCase();
-  const origin = parent ? `, from a copy of ${parent}` : "";
+  const age = parentStep ? ` after ${practice(parentStep)}` : "";
+  const origin = parent ? `, from a copy of ${parent}${age}` : "";
   if (training) return `Training on ${place}${origin}`;
   return `${hasTrained(snapshots) ? "Trained" : "Will train"} on ${place}${origin}`;
 }
@@ -104,16 +105,16 @@ function showStatus(next) {
   $("newest").hidden = !pinned;
 }
 
-function showCourses({ course, trainedOn, run, scores, testing, tally, snapshots, shown }) {
+function showCourses({ course, trainedOn, run, scores, testing, tally, snapshots, shown, pinned }) {
   courseList.update(course, scores);
   const away = course !== trainedOn && snapshots.length > 0;
   $("elsewhere").hidden = !away;
   if (away) {
     setText("elsewhere-text", `${run} learned on ${courses[trainedOn].label.toLowerCase()}, not here. ` +
-      "A copy can learn it without changing the original.");
+      `A copy of it, ${moment({ pinned, shown })}, can learn this course. The original will not change.`);
   }
   $("test").disabled = testing || !snapshots.length;
-  setText("test", testing ? "Testing…" : "Test on every course");
+  setText("test", testing ? "Testing…" : pinned ? `Test it ${moment({ pinned, shown })}` : "Test on every course");
   const tested = Object.values(scores)[0];
   setText("test-note", testing ? "Takes about half a minute. Scores appear as they come in."
     : tested ? `Average targets over 16 tries, tested after ${practice(tested.step)} of practice.`
@@ -157,9 +158,14 @@ $("train").addEventListener("click", () => {
 });
 $("runs").addEventListener("change", () => send({ type: "open_run", name: $("runs").value }));
 
+// Tests and copies use the moment picked on the curve.
+const moment = ({ pinned, shown }) => (pinned ? `after ${practice(shown)} of practice` : "as it is now");
+let copyStep = null;
+
 function askForBrain(parent, course) {
+  copyStep = status.pinned ? status.shown : null;
   const starts = [new Option("Knowing nothing", "")];
-  if (status.snapshots.length) starts.push(new Option(`As a copy of ${status.run}`, status.run));
+  if (status.snapshots.length) starts.push(new Option(`As a copy of ${status.run}, ${moment(status)}`, status.run));
   $("run-parent").replaceChildren(...starts);
   $("run-parent").value = parent;
   $("run-course").value = course;
@@ -172,7 +178,7 @@ $("copy-here").addEventListener("click", () => askForBrain(status.run, status.co
 $("run-cancel").addEventListener("click", () => $("run-dialog").close());
 $("run-dialog").addEventListener("close", () => {
   if ($("run-dialog").returnValue === "create") {
-    send({ type: "new_run", name: $("run-name").value, course: $("run-course").value, parent: $("run-parent").value || null });
+    send({ type: "new_run", name: $("run-name").value, course: $("run-course").value, parent: $("run-parent").value || null, step: copyStep });
   }
   $("run-dialog").returnValue = "";
 });

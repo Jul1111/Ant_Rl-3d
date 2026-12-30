@@ -29,6 +29,7 @@ from common import (
     RUNS_DIR,
     create_run,
     is_training,
+    nearest_snapshot,
     run_folder,
     run_info,
     snapshot_step,
@@ -81,11 +82,11 @@ class Studio:
             env.configure(self.settings)
         self.set_course(self.course)
 
-    def new_run(self, name: str, course: str, parent: str | None) -> None:
+    def new_run(self, name: str, course: str, parent: str | None, step: int | None) -> None:
         if parent is not None and self.unusable and parent == self.run:
             raise Problem(self.unusable)
         try:
-            create_run(name, course, self.settings, parent)
+            create_run(name, course, self.settings, parent, step)
         except ValueError as error:
             raise Problem(str(error)) from error
         self.open_run(name)
@@ -104,12 +105,13 @@ class Studio:
             raise Problem("Train this ant first, then test it")
         if self.unusable:
             raise Problem(self.unusable)
-        self.test = asyncio.create_task(self.run_test(self.run, self.run_dir))
+        path = nearest_snapshot(snapshots(self.run_dir), self.pinned)
+        self.test = asyncio.create_task(self.run_test(self.run, self.run_dir, snapshot_step(path)))
 
-    async def run_test(self, run: str, run_dir: Path) -> None:
-        """Scores the newest snapshot on every course, in its own process."""
+    async def run_test(self, run: str, run_dir: Path, step: int) -> None:
+        """Scores a snapshot on every course, in its own process."""
         process = await asyncio.create_subprocess_exec(
-            sys.executable, str(ROOT / "evaluate.py"), "--run", run,
+            sys.executable, str(ROOT / "evaluate.py"), "--run", run, "--step", str(step),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         try:
@@ -200,8 +202,7 @@ class Studio:
         if pinned is None and live.exists():
             wanted, load = (live, live.stat().st_mtime_ns), lambda: Brain.live(run_dir)
         else:
-            step = snapshot_step(available[-1]) if pinned is None else pinned
-            path = min(available, key=lambda path: abs(snapshot_step(path) - step))
+            path = nearest_snapshot(available, pinned)
             wanted, load = (path, 0), lambda: Brain(path)
         if wanted == self.brain_file:
             return
@@ -296,6 +297,7 @@ class Studio:
             "training": self.training,
             "trainedOn": self.info["course"],
             "parent": self.info["parent"],
+            "parentStep": self.info["parent_step"],
             "course": self.course,
             "scores": self.scores(),
             "testing": bool(self.test and not self.test.done()),
@@ -366,9 +368,9 @@ class Studio:
                 self.open_run(name)
             case {
                 "type": "new_run", "name": str(name), "course": str(course),
-                "parent": str() | None as parent,
+                "parent": str() | None as parent, "step": int() | None as step,
             }:
-                self.new_run(name, course, parent)
+                self.new_run(name, course, parent, step)
             case {"type": "course", "name": str(name)} if name in COURSES:
                 self.set_course(name)
             case {"type": "test"}:

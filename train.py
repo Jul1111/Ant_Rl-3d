@@ -111,6 +111,7 @@ def main() -> None:
     p.add_argument("--resume", action="store_true", help="continue from the last snapshot")
     p.add_argument("--course", choices=COURSES, default="open", help="for a new run")
     p.add_argument("--copy", metavar="RUN", help="start a new run from another run's network")
+    p.add_argument("--copy-step", type=int, help="copy the network as it was at this step")
     args = p.parse_args()
 
     try:
@@ -119,7 +120,7 @@ def main() -> None:
         p.error(str(error))
     if args.copy:
         try:
-            create_run(args.run, args.course, settings.DEFAULTS, args.copy)
+            create_run(args.run, args.course, settings.DEFAULTS, args.copy, args.copy_step)
         except ValueError as error:
             p.error(str(error))
         args.resume = True
