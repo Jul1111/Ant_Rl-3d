@@ -1,5 +1,8 @@
+import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -72,3 +75,28 @@ def test_training_a_copy_on_another_course(tmp_path):
     steps = [snapshot_step(path) for path in snapshots(run_dir)]
     assert run_info(run_dir) == {"course": "beam", "parent": "arena", "parent_step": steps[-1]}
     assert steps[0] == 0 and steps[-1] == snapshot_step(snapshots(tmp_path / "runs/arena")[-1])
+
+
+@pytest.mark.parametrize("whole_group", [False, True])  # from the app, or Ctrl-C in a terminal
+@pytest.mark.parametrize("ready_file,delay", [("lock", 0), ("live.pt", 0.4)])  # loading, or busy
+def test_pausing_saves_and_exits(tmp_path, whole_group, ready_file, delay):
+    for name in ("arena.py", "common.py", "courses.py", "settings.py", "train.py"):
+        (tmp_path / name).write_text((ROOT / name).read_text())
+    trainer = subprocess.Popen(
+        [sys.executable, "train.py", "--envs", "2"],
+        cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True,
+    )
+    run_dir = tmp_path / "runs" / "arena"
+    try:
+        deadline = time.time() + 60
+        while not (run_dir / ready_file).exists() and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(delay)
+        (os.killpg if whole_group else os.kill)(trainer.pid, signal.SIGINT)
+        _, errors = trainer.communicate(timeout=20)
+    finally:
+        if trainer.poll() is None:
+            os.killpg(trainer.pid, signal.SIGKILL)
+    assert trainer.returncode == 0, errors.decode()
+    assert snapshot_step(snapshots(run_dir)[-1]) > 0
+    assert not is_training(run_dir)
