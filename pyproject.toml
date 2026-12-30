@@ -1,0 +1,27 @@
+[project]
+name = "ant-rl-3d"
+version = "0.1.0"
+description = "Deep RL: teach a 3D MuJoCo Ant to walk with PPO, and watch it learn live"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "gymnasium[mujoco]>=1.0",
+    "stable-baselines3>=2.4",
+    "tensorboard",
+    "setuptools<81",
+]
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[tool.uv]
+package = false
