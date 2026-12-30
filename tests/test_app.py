@@ -69,8 +69,8 @@ def test_settings_are_clamped_saved_and_reshape_the_world(client):
     '{"type": "new_run", "name": "x", "course": "open", "parent": "missing", "step": null}',
     '{"type": "course", "name": "nowhere"}', '{"type": "test"}',
     '{"type": "open_run", "name": "/etc"}',
-    '{"type": "target", "ant": 0, "x": "a", "y": 1}', '{"type": "ants", "count": 21}',
-    '{"type": "target", "ant": 1, "x": 1, "y": 1}', '{"type": "ants", "count": 0}',
+    '{"type": "target", "x": "a", "y": 1}', '{"type": "ants", "count": 21}',
+    '{"type": "target", "x": 1}', '{"type": "ants", "count": 0}',
     '{"type": "watch", "step": "1"}',
 ])
 def test_bad_messages_get_an_explanation_and_the_app_goes_on(client, text):
@@ -82,10 +82,10 @@ def test_bad_messages_get_an_explanation_and_the_app_goes_on(client, text):
 
 
 def test_a_push_moves_the_ant(client):
-    [env] = client.studio.envs
-    before = env.data.qvel[:2].copy()
+    [ant] = client.studio.world.ants
+    before = ant.qvel[:2].copy()
     client.studio.push()
-    moved = np.linalg.norm(env.data.qvel[:2] - before)
+    moved = np.linalg.norm(ant.qvel[:2] - before)
     assert moved == pytest.approx(app.PUSH_SPEED)
 
 
@@ -100,14 +100,12 @@ def test_many_ants_share_one_network(client, tmp_path):
     studio.set_ant_count(20)
     ants = studio.tick()["ants"]
     assert len(ants) == 20
-    assert len({tuple(ant["target"]) for ant in ants}) == 20  # each in its own world
+    assert len({tuple(ant["target"]) for ant in ants}) == 20
 
-    # In identical situations, a shared network makes every ant move identically.
-    for env in studio.envs:
-        env.reset(seed=1)
-    studio.observations = [env._observe() for env in studio.envs]
-    ants = studio.tick()["ants"]
-    assert all(ant["bodies"] == ants[0]["bodies"] for ant in ants)
+    # What each ant does depends only on what it sees: the network is shared.
+    seen = np.random.default_rng(0).normal(size=33)
+    actions = studio.brain.act(np.tile(seen, (20, 1)))
+    np.testing.assert_allclose(actions, np.tile(actions[0], (20, 1)), atol=1e-5)
 
 
 def test_changing_the_number_of_ants_updates_the_world(client):
@@ -126,3 +124,14 @@ def test_watching_another_course_leaves_training_where_it_is(client):
         assert world["course"] == "beam" and world["size"][1] == 3
         status = receive(socket, "status")
         assert (status["course"], status["trainedOn"]) == ("beam", "open")
+
+
+def test_a_click_sends_every_ant_to_the_same_place(client):
+    with client.websocket_connect("/ws", headers=PAGE) as socket:
+        receive(socket, "status")
+        socket.send_json({"type": "ants", "count": 4})
+        receive(socket, "world")
+        socket.send_json({"type": "target", "x": 1, "y": 2})
+        receive(socket, "status")
+        receive(socket, "status")
+        assert [ant["target"] for ant in receive(socket, "frame")["ants"]] == [[1, 2]] * 4

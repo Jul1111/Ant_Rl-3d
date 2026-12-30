@@ -1,5 +1,6 @@
 """The world: an ant on a finite platform above a void, walking from target to target."""
 
+import copy
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -19,7 +20,9 @@ FRAME_SKIP = 5
 MAX_STEPS = 1000
 
 
-def build_model(leg_length: float, layout: Layout, friction: float = 1.0) -> mujoco.MjModel:
+def build_model(
+    leg_length: float, layout: Layout, friction: float = 1.0, ants: int = 1
+) -> mujoco.MjModel:
     """Gymnasium's ant, with resized legs, on a solid box instead of an endless plane."""
     root = ET.parse(ANT_XML).getroot()
     world = root.find("worldbody")
@@ -54,34 +57,43 @@ def build_model(leg_length: float, layout: Layout, friction: float = 1.0) -> muj
         scale(body, "pos")
     for geom in torso.iter("geom"):
         scale(geom, "fromto")
+    if ants > 1:
+        add_ants(root, ants)
     return mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
 
 
-class AntArena(gym.Env):
-    """
-    Observation (33): height, tilt, joints and velocities (26), direction and distance of the
-    target (3), free ground ahead, to the left, behind and to the right (4).
-    Action (8): torque on each joint, from -1 to 1.
-    """
+def add_ants(root: ET.Element, ants: int) -> None:
+    """Copies the ant and its motors. Ants pass through each other: they only touch the course."""
+    world, actuator = root.find("worldbody"), root.find("actuator")
+    torso, motors = world.find("body[@name='torso']"), list(actuator)
+    for i in range(1, ants):
+        body = copy.deepcopy(torso)
+        for element in body.iter():
+            if "name" in element.attrib:
+                element.set("name", f"{element.get('name')}_{i}")
+        world.append(body)
+        for motor in motors:
+            motor = copy.deepcopy(motor)
+            motor.attrib.pop("name", None)
+            motor.set("joint", f"{motor.get('joint')}_{i}")
+            actuator.append(motor)
 
-    metadata = {"render_modes": []}
 
-    def __init__(self, settings: dict[str, float] | None = None, course: str = "open"):
-        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (33,), np.float64)
-        self.action_space = gym.spaces.Box(-1, 1, (8,), np.float32)
-        self.settings = dict(DEFAULTS)
+class World:
+    """A course with one or more ants on it, in a single physics simulation."""
+
+    def __init__(self, settings: dict[str, float] | None = None, course="open", ants: int = 1):
+        self.settings = DEFAULTS | validate(settings or {})
         self.course = course
-        self.target = np.zeros(2)
-        self.target_velocity = np.zeros(2)
+        self.rng = np.random.default_rng()
+        self.ants = [Ant(self, i) for i in range(ants)]
         self._built = None
-        self.configure(settings or {})
         self._rebuild()
 
     def configure(self, settings: dict[str, float]) -> None:
         """Rewards and gravity change at once; body and platform at the next reset."""
         self.settings |= validate(settings)
-        if self._built:
-            self.model.opt.gravity[2] = -self.settings["gravity"]
+        self.model.opt.gravity[2] = -self.settings["gravity"]
 
     @property
     def _shape(self) -> tuple[float, float, str]:
@@ -96,7 +108,7 @@ class AntArena(gym.Env):
             return
         self.layout = lay_out(self.course, self.settings["arena_size"])
         self.model = build_model(
-            self.settings["leg_length"], self.layout, COURSES[self.course].friction
+            self.settings["leg_length"], self.layout, COURSES[self.course].friction, len(self.ants)
         )
         self.data = mujoco.MjData(self.model)
         self.dt = self.model.opt.timestep * FRAME_SKIP
@@ -105,75 +117,121 @@ class AntArena(gym.Env):
 
     @property
     def half_size(self) -> np.ndarray:
-        """Half the sides of the platform the ant is on now."""
+        """Half the sides of the platform."""
         return self.layout.half
+
+    def reset(self) -> list[np.ndarray]:
+        self._rebuild()
+        mujoco.mj_resetData(self.model, self.data)
+        for ant in self.ants:
+            ant.start()
+        mujoco.mj_forward(self.model, self.data)
+        return [ant.observe() for ant in self.ants]
+
+    def step(self, actions) -> list[tuple]:
+        """Moves every ant. Returns (observation, reward, terminated, truncated, info) for each."""
+        actions = np.clip(actions, -1, 1)
+        before = [ant.distance() for ant in self.ants]
+        self.data.ctrl[:] = np.ravel(actions)
+        mujoco.mj_step(self.model, self.data, FRAME_SKIP)
+        return [
+            ant.judge(action, distance)
+            for ant, action, distance in zip(self.ants, actions, before, strict=True)
+        ]
+
+    def restart(self, ant: "Ant") -> np.ndarray:
+        """Puts one ant back at a new starting point while the others carry on."""
+        ant.start()
+        mujoco.mj_forward(self.model, self.data)
+        return ant.observe()
+
+
+class Ant:
+    """One ant of a world: its body, its target, and what it is paid for."""
+
+    def __init__(self, world: World, index: int):
+        self.world = world
+        self.index = index
+        self.target = np.zeros(2)
+        self.target_velocity = np.zeros(2)
+        self.steps = 0
+        self.targets_reached = 0
+
+    @property
+    def qpos(self) -> np.ndarray:
+        return self.world.data.qpos[self.index * 15 : (self.index + 1) * 15]
+
+    @property
+    def qvel(self) -> np.ndarray:
+        return self.world.data.qvel[self.index * 14 : (self.index + 1) * 14]
 
     @property
     def position(self) -> np.ndarray:
-        return self.data.qpos[:2].copy()
+        return self.qpos[:2].copy()
 
     @property
     def off_platform(self) -> bool:
-        return bool(self.data.qpos[2] < 0)
+        return bool(self.qpos[2] < 0)
 
     def upright(self) -> bool:
-        x, y = self.data.qpos[4:6]
+        x, y = self.qpos[4:6]
         return 1 - 2 * (x * x + y * y) > 0  # the torso's up axis points up
 
+    def distance(self) -> float:
+        return float(np.linalg.norm(self.target - self.position))
+
+    def start(self) -> None:
+        world, rng = self.world, self.world.rng
+        limit = np.minimum(world.half_size * 0.5, world.half_size - 1.3)
+        yaw = rng.uniform(-np.pi, np.pi)
+        while True:
+            xy = rng.uniform(-limit, limit)
+            if self._clear_of_pillars(xy, 1.0):
+                break
+        self.qpos[:2] = xy
+        self.qpos[2] = 0.75 * max(1.0, world.settings["leg_length"])
+        self.qpos[3:7] = [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+        rest = world.model.qpos0[self.index * 15 + 7 : (self.index + 1) * 15]
+        self.qpos[7:] = rest + rng.uniform(-0.1, 0.1, 8)
+        self.qvel[:] = rng.normal(0, 0.1, 14)
+        world.data.qacc_warmstart[self.index * 14 : (self.index + 1) * 14] = 0
+        self.steps = 0
+        self.targets_reached = 0
+        self.new_target()
+
     def place_target(self, xy) -> None:
-        limit = self.half_size - EDGE_MARGIN
+        limit = self.world.half_size - EDGE_MARGIN
         self.target = np.clip(np.asarray(xy, dtype=float), -limit, limit)
 
-    def _new_target(self) -> None:
-        limit = self.half_size - EDGE_MARGIN
-        angle = self.np_random.uniform(-np.pi, np.pi)
-        speed = COURSES[self.course].target_speed
+    def new_target(self) -> None:
+        rng = self.world.rng
+        limit = self.world.half_size - EDGE_MARGIN
+        angle = rng.uniform(-np.pi, np.pi)
+        speed = COURSES[self.world.course].target_speed
         self.target_velocity = speed * np.array([np.cos(angle), np.sin(angle)])
         while True:
-            xy = self.np_random.uniform(-limit, limit)
+            xy = rng.uniform(-limit, limit)
             if np.linalg.norm(xy - self.position) > 2.5 and self._clear_of_pillars(xy, 0.9):
                 return self.place_target(xy)
 
     def _clear_of_pillars(self, xy: np.ndarray, distance: float) -> bool:
-        gaps = np.linalg.norm(self.layout.pillars - xy, axis=1) - PILLAR_RADIUS
+        gaps = np.linalg.norm(self.world.layout.pillars - xy, axis=1) - PILLAR_RADIUS
         return bool((gaps > distance).all())
 
-    def _move_target(self) -> None:
-        limit = self.half_size - EDGE_MARGIN
-        self.target = self.target + self.target_velocity * self.dt
+    def move_target(self) -> None:
+        limit = self.world.half_size - EDGE_MARGIN
+        self.target = self.target + self.target_velocity * self.world.dt
         outside = np.abs(self.target) > limit
         self.target_velocity[outside] = -np.abs(self.target_velocity[outside]) * np.sign(
             self.target[outside]
         )
         self.target = np.clip(self.target, -limit, limit)
 
-    def reset(self, *, seed=None, options=None):
-        super().reset(seed=seed)
-        self._rebuild()
-        mujoco.mj_resetData(self.model, self.data)
-        rng = self.np_random
-        yaw = rng.uniform(-np.pi, np.pi)
-        limit = np.minimum(self.half_size * 0.5, self.half_size - 1.3)
-        while True:
-            start = rng.uniform(-limit, limit)
-            if self._clear_of_pillars(start, 1.0):
-                break
-        self.data.qpos[:2] = start
-        self.data.qpos[2] = 0.75 * max(1.0, self.settings["leg_length"])
-        self.data.qpos[3:7] = [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
-        self.data.qpos[7:] += rng.uniform(-0.1, 0.1, 8)
-        self.data.qvel[:] = rng.normal(0, 0.1, 14)
-        mujoco.mj_forward(self.model, self.data)
-        self.steps = 0
-        self.targets_reached = 0
-        self._new_target()
-        return self._observe(), {}
-
-    def _observe(self) -> np.ndarray:
+    def observe(self) -> np.ndarray:
         # Everything is seen from the ant's own heading. In world directions, it would have to
         # learn to walk again for each way it can face.
         turn = np.zeros(9)
-        mujoco.mju_quat2Mat(turn, self.data.qpos[3:7])
+        mujoco.mju_quat2Mat(turn, self.qpos[3:7])
         rotation = turn.reshape(3, 3)
         heading = np.arctan2(rotation[1, 0], rotation[0, 0])
         forward = np.array([np.cos(heading), np.sin(heading)])
@@ -181,14 +239,14 @@ class AntArena(gym.Env):
 
         to_target = self.target - self.position
         distance = np.linalg.norm(to_target)
-        velocity = self.data.qvel[:2]
+        velocity = self.qvel[:2]
         free = [self._free_ground(d) for d in (forward, left, -forward, -left)]
         return np.concatenate([
-            self.data.qpos[2:3],
+            self.qpos[2:3],
             rotation[2],  # which way is up, for the ant
-            self.data.qpos[7:],
+            self.qpos[7:],
             [velocity @ forward, velocity @ left],
-            self.data.qvel[2:],
+            self.qvel[2:],
             [to_target @ forward / max(distance, 1e-6), to_target @ left / max(distance, 1e-6)],
             [min(distance, 5) / 5],
             np.clip(free, -1, 3) / 3,
@@ -196,41 +254,39 @@ class AntArena(gym.Env):
 
     def _free_ground(self, direction: np.ndarray) -> float:
         """Metres to the edge or to a pillar in a direction; negative once past the edge."""
-        if (np.abs(self.position) > self.half_size).any():
+        half, position = self.world.half_size, self.position
+        if (np.abs(position) > half).any():
             return -1.0
         speed = np.maximum(np.abs(direction), 1e-6)
-        edge = float(((self.half_size - self.position * np.sign(direction)) / speed).min())
-        if not len(self.layout.pillars):
+        edge = float(((half - position * np.sign(direction)) / speed).min())
+        pillars = self.world.layout.pillars
+        if not len(pillars):
             return edge
-        offsets = self.layout.pillars - self.position
+        offsets = pillars - position
         ahead = offsets @ direction
         aside = np.abs(offsets @ np.array([-direction[1], direction[0]]))
         # Wide enough to notice a pillar that a leg would hit.
         blocking = (ahead > 0) & (aside < PILLAR_RADIUS + 0.6)
         return min([edge, *np.maximum(ahead[blocking] - PILLAR_RADIUS, 0)])
 
-    def step(self, action):
-        s = self.settings
-        action = np.clip(action, -1, 1)
-        before = np.linalg.norm(self.target - self.position)
-        self.data.ctrl[:] = action
-        mujoco.mj_step(self.model, self.data, FRAME_SKIP)
+    def judge(self, action: np.ndarray, before: float) -> tuple:
+        """The result of the last step, given how far the target was before it."""
+        s = self.world.settings
         self.steps += 1
-
-        distance = np.linalg.norm(self.target - self.position)
+        distance = self.distance()
         reward = -s["energy"] * float(np.square(action).sum())
         if not self.off_platform:
             # Per second, so that a weight of 1 matches Ant-v5's forward speed reward.
-            reward += s["progress"] * (before - distance) / self.dt
+            reward += s["progress"] * (before - distance) / self.world.dt
             reward += s["alive"] * self.upright()
             if distance < TARGET_RADIUS:
                 reward += s["target"]
                 self.targets_reached += 1
-                self._new_target()
-        self._move_target()
+                self.new_target()
+        self.move_target()
 
-        fell = bool(self.data.qpos[2] < -FALL_DEPTH)
-        broken = not (np.isfinite(self.data.qpos).all() and np.isfinite(self.data.qvel).all())
+        fell = bool(self.qpos[2] < -FALL_DEPTH)
+        broken = not (np.isfinite(self.qpos).all() and np.isfinite(self.qvel).all())
         flipped = not self.off_platform and not self.upright()
         if fell or flipped:
             reward -= s["fall"]
@@ -241,5 +297,34 @@ class AntArena(gym.Env):
             info["episode_result"] = {
                 "targets": self.targets_reached, "fell": fell, "flipped": flipped and not fell
             }
-        observation = np.zeros(33) if broken else self._observe()
+        observation = np.zeros(33) if broken else self.observe()
         return observation, (0.0 if broken else float(reward)), terminated, truncated, info
+
+
+class AntArena(gym.Env):
+    """
+    One ant alone in its world, for training and testing.
+
+    Observation (33): height, tilt, joints and velocities (26), direction and distance of the
+    target (3), free ground ahead, to the left, behind and to the right (4).
+    Action (8): torque on each joint, from -1 to 1.
+    """
+
+    metadata = {"render_modes": []}
+
+    def __init__(self, settings: dict[str, float] | None = None, course: str = "open"):
+        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (33,), np.float64)
+        self.action_space = gym.spaces.Box(-1, 1, (8,), np.float32)
+        self.world = World(settings, course)
+        [self.ant] = self.world.ants
+
+    def configure(self, settings: dict[str, float]) -> None:
+        self.world.configure(settings)
+
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        self.world.rng = self.np_random
+        return self.world.reset()[0], {}
+
+    def step(self, action):
+        return self.world.step([action])[0]

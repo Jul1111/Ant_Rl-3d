@@ -21,17 +21,17 @@ def test_every_course_is_playable_at_every_size(course, width):
     for seed in range(5):
         observation, _ = env.reset(seed=seed)
         assert observation.shape == (33,) and np.isfinite(observation).all()
-        assert (np.abs(env.target) < env.half_size).all()
+        assert (np.abs(env.ant.target) < env.world.half_size).all()
         for _ in range(20):
             _, _, terminated, _, _ = env.step(IDLE)
-        assert not terminated and not env.off_platform
+        assert not terminated and not env.ant.off_platform
 
 
 @pytest.mark.parametrize("course", COURSES)
 def test_every_course_has_edges_to_fall_from(course):
     env = AntArena(course=course)
     env.reset(seed=0)
-    env.data.qpos[:3] = 0, env.half_size[1] + 2, 0.75
+    env.ant.qpos[:3] = 0, env.world.half_size[1] + 2, 0.75
     for _ in range(100):
         _, _, terminated, _, info = env.step(IDLE)
         if terminated:
@@ -46,30 +46,30 @@ def test_the_ground_decides_how_slippery_it_is(course, grip):
     grips = []
     for _ in range(40):
         env.step(IDLE)
-        grips.extend(env.data.contact.friction[:, 0])
+        grips.extend(env.world.data.contact.friction[:, 0])
     assert grips and grips == pytest.approx([grip] * len(grips))
 
 
 def test_pillars_are_solid_and_seen_from_afar():
     env = AntArena(course="pillars")
     env.reset(seed=0)
-    pillar = env.layout.pillars[0]
-    env.data.qpos[:2] = pillar - [PILLAR_RADIUS + 1.5, 0]
-    env.data.qpos[3:7] = 1, 0, 0, 0  # facing the pillar
-    assert env._observe()[-4] * 3 == pytest.approx(1.5)
-    env.data.qpos[:3] = *pillar, 0.75
-    mujoco.mj_forward(env.model, env.data)
-    assert env.data.ncon > 0
+    pillar = env.world.layout.pillars[0]
+    env.ant.qpos[:2] = pillar - [PILLAR_RADIUS + 1.5, 0]
+    env.ant.qpos[3:7] = 1, 0, 0, 0  # facing the pillar
+    assert env.ant.observe()[-4] * 3 == pytest.approx(1.5)
+    env.ant.qpos[:3] = *pillar, 0.75
+    mujoco.mj_forward(env.world.model, env.world.data)
+    assert env.world.data.ncon > 0
 
 
 def test_moving_target_moves_and_stays_on_the_platform():
     env = AntArena(course="chase")
     env.reset(seed=0)
-    start = env.target
+    start = env.ant.target
     for _ in range(400):
-        env._move_target()
-        assert (np.abs(env.target) <= env.half_size - 1).all()
-    assert not np.allclose(env.target, start)
+        env.ant.move_target()
+        assert (np.abs(env.ant.target) <= env.world.half_size - 1).all()
+    assert not np.allclose(env.ant.target, start)
 
 
 @pytest.fixture

@@ -7,7 +7,6 @@ const COLORS = { sky: 0xdce5e4, abyss: 0x2f5560, deck: "#f3f5f0", ice: "#bfe0ea"
 const EDGE = 1;            // width of the striped border: targets are never placed there
 const THICKNESS = 0.6;
 const TRAIL_POINTS = 240;
-const GAP = 5;             // void between two platforms
 
 function deckTexture([width, depth], color) {
   const px = Math.min(128, Math.floor(2048 / Math.max(width, depth)));
@@ -48,7 +47,7 @@ function shapeOf({ shape, size }) {
 const quaternion = (q, i = 0) => new THREE.Quaternion(q[i + 1], q[i + 2], q[i + 3], q[i]);
 
 export class ArenaView {
-  constructor(canvas, onPlatformClick) {
+  constructor(canvas, onPlatformClick, onAntClick) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
@@ -63,7 +62,7 @@ export class ArenaView {
     this.controls.maxDistance = 45;
     this.follow = true;
     this.inset = { left: 0, right: 0, bottom: 0 };
-    this.arenas = [];
+    this.ants = [];
     this.followed = 0;
 
     this.scene.add(this.#backdrop(), new THREE.HemisphereLight(0xffffff, 0x7d9a9e, 1.7));
@@ -76,7 +75,7 @@ export class ArenaView {
     this.world = new THREE.Group();
     this.scene.add(this.world);
 
-    this.#listenForClicks(canvas, onPlatformClick);
+    this.#listenForClicks(canvas, onPlatformClick, onAntClick);
     addEventListener("resize", () => this.resize());
     this.resize();
     this.renderer.setAnimationLoop(() => this.#draw());
@@ -97,31 +96,31 @@ export class ArenaView {
     return this.sky;
   }
 
-  #targetMarker(radius) {
+  #targetMarker(radius, color) {
     const group = new THREE.Group();
-    const paint = new THREE.MeshBasicMaterial({ color: COLORS.target });
+    const paint = new THREE.MeshBasicMaterial({ color });
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.88, 1, 64).scale(radius, radius, 1), paint);
     ring.position.z = 0.012;
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.7).rotateX(Math.PI / 2), paint);
     pole.position.z = 0.85;
     const flagShape = new THREE.Shape([[0, 0], [0.62, -0.21], [0, -0.42]].map(([x, y]) => new THREE.Vector2(x, y)));
     const flag = new THREE.Mesh(new THREE.ShapeGeometry(flagShape).rotateX(Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: COLORS.target, side: THREE.DoubleSide }));
+      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }));
     flag.position.z = 1.7;
     group.add(ring, pole, flag);
     return group;
   }
 
-  #trailLine() {
+  #trailLine(color) {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(TRAIL_POINTS * 3), 3));
     geometry.setDrawRange(0, 0);
-    const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: COLORS.ant }));
+    const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color }));
     line.frustumCulled = false;
     return line;
   }
 
-  #listenForClicks(canvas, onPlatformClick) {
+  #listenForClicks(canvas, onPlatformClick, onAntClick) {
     let start = null;
     const ray = new THREE.Raycaster();
     const ground = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
@@ -129,14 +128,15 @@ export class ArenaView {
     canvas.addEventListener("pointerup", (e) => {
       if (!start || Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 5) return; // it was a drag
       ray.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), this.camera);
+      const touched = this.ants.findIndex(({ bodies }) =>
+        ray.ray.distanceToPoint(bodies[0].getWorldPosition(new THREE.Vector3())) < 0.45);
+      if (touched >= 0 && this.ants.length > 1) {
+        this.followed = touched;
+        onAntClick();
+        return;
+      }
       const hit = ray.ray.intersectPlane(ground, new THREE.Vector3());
-      if (!hit) return;
-      this.arenas.forEach(({ group: { position } }, i) => {
-        const x = hit.x - position.x, y = hit.y - position.y;
-        if (Math.abs(x) > this.size[0] / 2 || Math.abs(y) > this.size[1] / 2) return;
-        this.followed = i;
-        onPlatformClick(i, x, y);
-      });
+      if (hit && Math.abs(hit.x) < this.size[0] / 2 && Math.abs(hit.y) < this.size[1] / 2) onPlatformClick(hit.x, hit.y);
     });
   }
 
@@ -152,61 +152,51 @@ export class ArenaView {
     });
     this.world.clear();
 
-    // Every arena shares these, so twenty cost little more than one.
     const side = new THREE.MeshLambertMaterial({ color: COLORS.abyss });
     const top = new THREE.MeshLambertMaterial({ map: deckTexture(size, course === "ice" ? COLORS.ice : COLORS.deck) });
-    const deckShape = new THREE.BoxGeometry(...size, THICKNESS);
-    const columnShape = new THREE.CylinderGeometry(Math.min(...size) * 0.16, Math.min(...size) * 0.1, 240, 4)
-      .rotateX(Math.PI / 2).rotateZ(Math.PI / 4);
-    const skin = new THREE.MeshStandardMaterial({ color: COLORS.ant, roughness: 0.45 });
-    const feet = new THREE.MeshStandardMaterial({ color: COLORS.feet, roughness: 0.45 });
-    const longest = Math.max(...geoms.map((g) => (g.shape === "CAPSULE" ? g.size[1] : 0)));
-    const parts = geoms.map((geom) => ({
-      geom, shape: shapeOf(geom), material: geom.size[1] > longest * 0.9 ? feet : skin,
-    }));
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(...size, THICKNESS), [side, side, side, side, top, side]);
+    deck.position.z = -THICKNESS / 2;
+    deck.receiveShadow = true;
+    const width = Math.min(...size);
+    const column = new THREE.Mesh(
+      new THREE.CylinderGeometry(width * 0.16, width * 0.1, 240, 4).rotateX(Math.PI / 2).rotateZ(Math.PI / 4), side);
+    column.position.z = -THICKNESS - 120;
+    this.world.add(deck, column);
 
     const propPaint = new THREE.MeshLambertMaterial({ color: COLORS.prop });
-    const obstacles = props.map((geom) => ({ geom, shape: shapeOf(geom) }));
+    for (const geom of props) {
+      const mesh = new THREE.Mesh(shapeOf(geom), propPaint);
+      mesh.position.fromArray(geom.position);
+      mesh.quaternion.copy(quaternion(geom.rotation));
+      mesh.castShadow = mesh.receiveShadow = true;
+      this.world.add(mesh);
+    }
 
-    // A block of platforms as close to square as possible, whatever the shape of one.
-    const [pitchX, pitchY] = size.map((side) => side + GAP);
-    const columns = Math.min(ants, Math.ceil(Math.sqrt(ants * pitchY / pitchX)));
-    const rows = Math.ceil(ants / columns);
-    this.arenas = Array.from({ length: ants }, (_, i) => {
-      const group = new THREE.Group();
-      group.position.set((i % columns - (columns - 1) / 2) * pitchX, (Math.floor(i / columns) - (rows - 1) / 2) * pitchY, 0);
-      const deck = new THREE.Mesh(deckShape, [side, side, side, side, top, side]);
-      deck.position.z = -THICKNESS / 2;
-      deck.receiveShadow = true;
-      const column = new THREE.Mesh(columnShape, side);
-      column.position.z = -THICKNESS - 120;
-      for (const { geom, shape } of obstacles) {
-        const mesh = new THREE.Mesh(shape, propPaint);
-        mesh.position.fromArray(geom.position);
-        mesh.quaternion.copy(quaternion(geom.rotation));
-        mesh.castShadow = mesh.receiveShadow = true;
-        group.add(mesh);
-      }
-      const marker = this.#targetMarker(targetRadius);
-      const trail = this.#trailLine();
+    // Shapes are shared, so twenty ants cost little more than one.
+    const longest = Math.max(...geoms.map((g) => (g.shape === "CAPSULE" ? g.size[1] : 0)));
+    const parts = geoms.map((geom) => ({ geom, shape: shapeOf(geom), isFoot: geom.size[1] > longest * 0.9 }));
+    const feet = new THREE.MeshStandardMaterial({ color: COLORS.feet, roughness: 0.45 });
+    this.ants = Array.from({ length: ants }, (_, i) => {
+      // With several ants, each one wears the colour of its own target.
+      const color = ants === 1 ? COLORS.ant : new THREE.Color().setHSL((i * 0.382 + 0.02) % 1, 0.62, 0.4);
+      const skin = new THREE.MeshStandardMaterial({ color, roughness: 0.45 });
+      const marker = this.#targetMarker(targetRadius, ants === 1 ? COLORS.target : color);
+      const trail = this.#trailLine(color);
       const bodies = [];
-      for (const { geom, shape, material } of parts) {
+      for (const { geom, shape, isFoot } of parts) {
         const body = (bodies[geom.body] ??= new THREE.Group());
-        const mesh = new THREE.Mesh(shape, material);
+        const mesh = new THREE.Mesh(shape, isFoot ? feet : skin);
         mesh.position.fromArray(geom.position);
         mesh.quaternion.copy(quaternion(geom.rotation));
         mesh.castShadow = true;
         body.add(mesh);
       }
-      group.add(deck, column, marker, trail, ...bodies.filter(Boolean));
-      this.world.add(group);
-      return { group, marker, trail, bodies, frames: [], trailPoints: [] };
+      this.world.add(marker, trail, ...bodies.filter(Boolean));
+      return { marker, trail, bodies, frames: [], trailPoints: [] };
     });
 
-    this.span = Math.max(columns * pitchX, rows * pitchY);
-    this.controls.maxDistance = Math.max(45, this.span * 2);
-    this.scene.fog.near = Math.max(30, this.span * 1.6);
-    this.scene.fog.far = this.scene.fog.near * 3;
+    this.span = Math.max(...size);
+    this.controls.maxDistance = Math.max(45, this.span * 2.5);
     if (!sameLayout) {
       this.followed = 0;
       this.setFollow(ants === 1);
@@ -216,7 +206,7 @@ export class ArenaView {
     }
   }
 
-  // Follows one ant (the last one clicked), or shows every platform.
+  // Follows one ant (the last one clicked), or shows the whole platform.
   setFollow(follow) {
     this.follow = follow;
     // Shadows cover what is in view: sharp around one ant, wider over all of them.
@@ -229,37 +219,37 @@ export class ArenaView {
 
   // Moves the camera to a good distance for what is being watched.
   reframe() {
-    const distance = this.follow ? 13 : Math.max(this.span * 1.45, 24);
+    const distance = this.follow ? 13 : this.span * 1.5;
     const focus = this.#focus();
     this.controls.target.copy(focus);
     this.camera.position.copy(focus).add(new THREE.Vector3(-0.56, -0.67, 0.6).setLength(distance));
   }
 
   #focus() {
-    const arena = this.arenas[this.followed];
-    if (!this.follow || !arena) return new THREE.Vector3();
-    const torso = arena.bodies[0].position.clone().add(arena.group.position);
+    const ant = this.ants[this.followed];
+    if (!this.follow || !ant) return new THREE.Vector3();
+    const torso = ant.bodies[0].position.clone();
     return torso.setZ(Math.max(torso.z, -1.5));
   }
 
   addFrame({ ants }, speed) {
-    if (ants.length !== this.arenas.length) return; // sent just before the number changed
+    if (ants.length !== this.ants.length) return; // sent just before the number changed
     this.interval = this.dt / speed;
     const now = performance.now();
     ants.forEach(({ bodies, target, jumped }, i) => {
-      const arena = this.arenas[i];
-      if (jumped) { arena.frames = []; arena.trailPoints = []; }
-      arena.frames.push({ time: now, bodies });
-      if (arena.frames.length > 2) arena.frames.shift();
-      arena.marker.position.set(...target, 0);
+      const ant = this.ants[i];
+      if (jumped) { ant.frames = []; ant.trailPoints = []; }
+      ant.frames.push({ time: now, bodies });
+      if (ant.frames.length > 2) ant.frames.shift();
+      ant.marker.position.set(...target, 0);
 
       const [x, y, z] = bodies;
-      arena.trailPoints.push([x, y, z > 0 ? 0.015 : z]);
-      if (arena.trailPoints.length > TRAIL_POINTS) arena.trailPoints.shift();
-      const { geometry } = arena.trail;
-      geometry.attributes.position.array.set(arena.trailPoints.flat());
+      ant.trailPoints.push([x, y, z > 0 ? 0.015 : z]);
+      if (ant.trailPoints.length > TRAIL_POINTS) ant.trailPoints.shift();
+      const { geometry } = ant.trail;
+      geometry.attributes.position.array.set(ant.trailPoints.flat());
       geometry.attributes.position.needsUpdate = true;
-      geometry.setDrawRange(0, arena.trailPoints.length);
+      geometry.setDrawRange(0, ant.trailPoints.length);
     });
   }
 
@@ -275,8 +265,8 @@ export class ArenaView {
   }
 
   #draw() {
-    this.arenas.forEach((arena) => this.#pose(arena));
-    if (this.arenas.length) {
+    this.ants.forEach((ant) => this.#pose(ant));
+    if (this.ants.length) {
       const focus = this.#focus();
       const move = focus.clone().sub(this.controls.target).multiplyScalar(0.08);
       this.controls.target.add(move);
