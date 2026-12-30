@@ -7,6 +7,7 @@ import gymnasium as gym
 import mujoco
 import numpy as np
 
+from courses import COURSES, PILLAR_HEIGHT, PILLAR_RADIUS, Layout, lay_out
 from settings import DEFAULTS, validate
 
 ANT_XML = Path(gym.__file__).parent / "envs/mujoco/assets/ant.xml"
@@ -18,7 +19,7 @@ FRAME_SKIP = 5
 MAX_STEPS = 1000
 
 
-def build_model(leg_length: float, arena_size: float) -> mujoco.MjModel:
+def build_model(leg_length: float, layout: Layout, friction: float = 1.0) -> mujoco.MjModel:
     """Gymnasium's ant, with resized legs, on a solid box instead of an endless plane."""
     root = ET.parse(ANT_XML).getroot()
     world = root.find("worldbody")
@@ -26,8 +27,22 @@ def build_model(leg_length: float, arena_size: float) -> mujoco.MjModel:
     # A MuJoCo plane is infinite whatever its drawn size. Only a box has edges to fall from.
     floor = world.find("geom[@name='floor']")
     floor.set("type", "box")
-    floor.set("size", f"{arena_size / 2} {arena_size / 2} {PLATFORM_THICKNESS / 2}")
+    floor.set("size", f"{layout.half[0]} {layout.half[1]} {PLATFORM_THICKNESS / 2}")
     floor.set("pos", f"0 0 {-PLATFORM_THICKNESS / 2}")
+
+    # By default MuJoCo uses the grippier of two surfaces: priority makes the ground decide.
+    ground = {"conaffinity": "1", "condim": "3", "priority": "1", "friction": f"{friction} .5 .5"}
+    floor.attrib.update(ground)
+    for x, y in layout.pillars:
+        ET.SubElement(world, "geom", ground | {
+            "type": "capsule", "size": str(PILLAR_RADIUS),
+            "fromto": f"{x} {y} 0 {x} {y} {PILLAR_HEIGHT}",
+        })
+    for x, y, angle, *sides in layout.slabs:
+        ET.SubElement(world, "geom", ground | {
+            "type": "box", "size": " ".join(map(str, sides)), "pos": f"{x} {y} {sides[2]}",
+            "quat": f"{np.cos(angle / 2)} 0 0 {np.sin(angle / 2)}",
+        })
 
     def scale(element: ET.Element, attribute: str) -> None:
         if element.get(attribute):
@@ -45,17 +60,19 @@ def build_model(leg_length: float, arena_size: float) -> mujoco.MjModel:
 class AntArena(gym.Env):
     """
     Observation (33): height, tilt, joints and velocities (26), direction and distance of the
-    target (3), platform left ahead, to the left, behind and to the right (4).
+    target (3), free ground ahead, to the left, behind and to the right (4).
     Action (8): torque on each joint, from -1 to 1.
     """
 
     metadata = {"render_modes": []}
 
-    def __init__(self, settings: dict[str, float] | None = None):
+    def __init__(self, settings: dict[str, float] | None = None, course: str = "open"):
         self.observation_space = gym.spaces.Box(-np.inf, np.inf, (33,), np.float64)
         self.action_space = gym.spaces.Box(-1, 1, (8,), np.float32)
         self.settings = dict(DEFAULTS)
+        self.course = course
         self.target = np.zeros(2)
+        self.target_velocity = np.zeros(2)
         self._built = None
         self.configure(settings or {})
         self._rebuild()
@@ -67,8 +84,8 @@ class AntArena(gym.Env):
             self.model.opt.gravity[2] = -self.settings["gravity"]
 
     @property
-    def _shape(self) -> tuple[float, float]:
-        return self.settings["leg_length"], self.settings["arena_size"]
+    def _shape(self) -> tuple[float, float, str]:
+        return self.settings["leg_length"], self.settings["arena_size"], self.course
 
     @property
     def needs_rebuild(self) -> bool:
@@ -77,16 +94,19 @@ class AntArena(gym.Env):
     def _rebuild(self) -> None:
         if not self.needs_rebuild:
             return
-        self.model = build_model(*self._shape)
+        self.layout = lay_out(self.course, self.settings["arena_size"])
+        self.model = build_model(
+            self.settings["leg_length"], self.layout, COURSES[self.course].friction
+        )
         self.data = mujoco.MjData(self.model)
         self.dt = self.model.opt.timestep * FRAME_SKIP
         self._built = self._shape
         self.model.opt.gravity[2] = -self.settings["gravity"]
 
     @property
-    def half_size(self) -> float:
-        """Half the width of the platform the ant is on now."""
-        return self._built[1] / 2
+    def half_size(self) -> np.ndarray:
+        """Half the sides of the platform the ant is on now."""
+        return self.layout.half
 
     @property
     def position(self) -> np.ndarray:
@@ -106,10 +126,26 @@ class AntArena(gym.Env):
 
     def _new_target(self) -> None:
         limit = self.half_size - EDGE_MARGIN
+        angle = self.np_random.uniform(-np.pi, np.pi)
+        speed = COURSES[self.course].target_speed
+        self.target_velocity = speed * np.array([np.cos(angle), np.sin(angle)])
         while True:
-            xy = self.np_random.uniform(-limit, limit, 2)
-            if np.linalg.norm(xy - self.position) > 2.5:
+            xy = self.np_random.uniform(-limit, limit)
+            if np.linalg.norm(xy - self.position) > 2.5 and self._clear_of_pillars(xy, 0.9):
                 return self.place_target(xy)
+
+    def _clear_of_pillars(self, xy: np.ndarray, distance: float) -> bool:
+        gaps = np.linalg.norm(self.layout.pillars - xy, axis=1) - PILLAR_RADIUS
+        return bool((gaps > distance).all())
+
+    def _move_target(self) -> None:
+        limit = self.half_size - EDGE_MARGIN
+        self.target = self.target + self.target_velocity * self.dt
+        outside = np.abs(self.target) > limit
+        self.target_velocity[outside] = -np.abs(self.target_velocity[outside]) * np.sign(
+            self.target[outside]
+        )
+        self.target = np.clip(self.target, -limit, limit)
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
@@ -117,7 +153,12 @@ class AntArena(gym.Env):
         mujoco.mj_resetData(self.model, self.data)
         rng = self.np_random
         yaw = rng.uniform(-np.pi, np.pi)
-        self.data.qpos[:2] = rng.uniform(-0.5, 0.5, 2) * self.half_size
+        limit = np.minimum(self.half_size * 0.5, self.half_size - 1.3)
+        while True:
+            start = rng.uniform(-limit, limit)
+            if self._clear_of_pillars(start, 1.0):
+                break
+        self.data.qpos[:2] = start
         self.data.qpos[2] = 0.75 * max(1.0, self.settings["leg_length"])
         self.data.qpos[3:7] = [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
         self.data.qpos[7:] += rng.uniform(-0.1, 0.1, 8)
@@ -141,7 +182,7 @@ class AntArena(gym.Env):
         to_target = self.target - self.position
         distance = np.linalg.norm(to_target)
         velocity = self.data.qvel[:2]
-        edges = [self._distance_to_edge(d) for d in (forward, left, -forward, -left)]
+        free = [self._free_ground(d) for d in (forward, left, -forward, -left)]
         return np.concatenate([
             self.data.qpos[2:3],
             rotation[2],  # which way is up, for the ant
@@ -150,15 +191,23 @@ class AntArena(gym.Env):
             self.data.qvel[2:],
             [to_target @ forward / max(distance, 1e-6), to_target @ left / max(distance, 1e-6)],
             [min(distance, 5) / 5],
-            np.clip(edges, -1, 3) / 3,
+            np.clip(free, -1, 3) / 3,
         ])
 
-    def _distance_to_edge(self, direction: np.ndarray) -> float:
-        """Metres of platform left in a direction; negative once past the edge."""
-        if np.abs(self.position).max() > self.half_size:
+    def _free_ground(self, direction: np.ndarray) -> float:
+        """Metres to the edge or to a pillar in a direction; negative once past the edge."""
+        if (np.abs(self.position) > self.half_size).any():
             return -1.0
         speed = np.maximum(np.abs(direction), 1e-6)
-        return float(((self.half_size - self.position * np.sign(direction)) / speed).min())
+        edge = float(((self.half_size - self.position * np.sign(direction)) / speed).min())
+        if not len(self.layout.pillars):
+            return edge
+        offsets = self.layout.pillars - self.position
+        ahead = offsets @ direction
+        aside = np.abs(offsets @ np.array([-direction[1], direction[0]]))
+        # Wide enough to notice a pillar that a leg would hit.
+        blocking = (ahead > 0) & (aside < PILLAR_RADIUS + 0.6)
+        return min([edge, *np.maximum(ahead[blocking] - PILLAR_RADIUS, 0)])
 
     def step(self, action):
         s = self.settings
@@ -178,6 +227,7 @@ class AntArena(gym.Env):
                 reward += s["target"]
                 self.targets_reached += 1
                 self._new_target()
+        self._move_target()
 
         fell = bool(self.data.qpos[2] < -FALL_DEPTH)
         broken = not (np.isfinite(self.data.qpos).all() and np.isfinite(self.data.qvel).all())

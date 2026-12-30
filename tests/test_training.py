@@ -5,8 +5,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from app import Brain
-from common import is_training, lock_run, run_folder, snapshot_step, snapshots
+from brain import Brain
+from common import is_training, lock_run, run_folder, run_info, snapshot_step, snapshots
 
 ROOT = Path(__file__).parent.parent
 
@@ -34,7 +34,7 @@ def test_only_one_trainer_per_run(tmp_path):
 
 def run_training(tmp_path, *extra):
     # Runs a copy of the project so that runs/ is created in the temporary folder.
-    for name in ("arena.py", "common.py", "settings.py", "train.py"):
+    for name in ("arena.py", "common.py", "courses.py", "settings.py", "train.py"):
         (tmp_path / name).write_text((ROOT / name).read_text())
     command = [sys.executable, "train.py", "--envs", "2", "--steps", "4096", *extra]
     return subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=180)
@@ -62,3 +62,13 @@ def test_live_network_matches_the_final_snapshot(tmp_path):
     assert live.step == saved.step > 0
     observations = np.random.default_rng(0).normal(size=(5, 33))
     np.testing.assert_allclose(live.act(observations), saved.act(observations), rtol=1e-5)
+
+
+def test_training_a_copy_on_another_course(tmp_path):
+    assert run_training(tmp_path).returncode == 0
+    copied = run_training(tmp_path, "--run", "copy", "--copy", "arena", "--course", "beam")
+    assert copied.returncode == 0, copied.stderr
+    run_dir = tmp_path / "runs" / "copy"
+    assert run_info(run_dir) == {"course": "beam", "parent": "arena"}
+    steps = [snapshot_step(path) for path in snapshots(run_dir)]
+    assert steps[0] == 0 and steps[-1] == snapshot_step(snapshots(tmp_path / "runs/arena")[-1])

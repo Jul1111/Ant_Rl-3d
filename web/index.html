@@ -12,53 +12,77 @@
 <body>
 <canvas id="scene" aria-label="3D view of each ant on its platform. Click a platform to move its target."></canvas>
 
-<header class="run">
-  <div class="run-row">
-    <select id="runs" aria-label="Run"></select>
-    <button id="new-run" class="quiet">New run</button>
+<header class="brain">
+  <label for="runs">Brain</label>
+  <select id="runs"></select>
+  <p id="lesson">Connecting…</p>
+  <p id="summary" role="status"></p>
+  <div class="row">
+    <button id="train" class="primary" disabled>Start training</button>
+    <button id="new-run" class="quiet">New brain</button>
   </div>
-  <p id="summary" role="status">Connecting…</p>
-  <button id="train" class="primary" disabled>Start training</button>
 </header>
 
-<button id="panel-toggle" class="quiet" aria-expanded="true" aria-controls="panel">Hide settings</button>
-<aside id="panel" aria-label="Settings"></aside>
+<button id="panel-toggle" aria-expanded="true" aria-controls="panel">Hide panel</button>
+<aside id="panel">
+  <div class="tabs" role="tablist" aria-label="Panel">
+    <button id="tab-courses" role="tab" aria-selected="true" aria-controls="courses">Courses</button>
+    <button id="tab-settings" role="tab" aria-selected="false" aria-controls="settings" tabindex="-1">Settings</button>
+  </div>
+  <section id="courses" role="tabpanel" aria-labelledby="tab-courses">
+    <p class="note">Pick where the ants on screen walk. Training carries on where it is.</p>
+    <div id="course-list"></div>
+    <div id="elsewhere" hidden>
+      <p id="elsewhere-text"></p>
+      <button id="copy-here">Train a copy here</button>
+    </div>
+    <button id="test" class="primary">Test on every course</button>
+    <p id="test-note" class="note" role="status"></p>
+  </section>
+  <section id="settings" role="tabpanel" aria-labelledby="tab-settings" hidden></section>
+</aside>
 
 <div class="tools" role="group" aria-label="View">
+  <p id="tally"></p>
   <span class="choices" role="group" aria-label="Number of ants shown">
     <span class="choices-label" aria-hidden="true">Ants</span><button data-ants="1" aria-pressed="true">1</button><button data-ants="4" aria-pressed="false">4</button><button data-ants="10" aria-pressed="false">10</button><button data-ants="20" aria-pressed="false">20</button>
   </span>
-  <button id="push">Push</button>
-  <button id="restart">Restart</button>
-  <button id="follow" aria-pressed="true">Follow</button>
   <span class="choices" role="group" aria-label="Playback speed">
-    <button data-speed="0.25" aria-pressed="false">¼×</button><button data-speed="1" aria-pressed="true">1×</button><button data-speed="2" aria-pressed="false">2×</button>
+    <span class="choices-label" aria-hidden="true">Speed</span><button data-speed="0.25" aria-pressed="false">¼×</button><button data-speed="1" aria-pressed="true">1×</button><button data-speed="2" aria-pressed="false">2×</button>
   </span>
+  <button id="follow" aria-pressed="true" title="Zoom in on one ant: click its platform to choose it">Follow one ant</button>
+  <button id="push" title="Shove every ant sideways to test its balance">Push</button>
+  <button id="restart" title="Put every ant back at a new starting point">Restart</button>
 </div>
 
 <footer class="timeline">
   <div class="timeline-head">
     <p id="watching">No training yet</p>
-    <button id="newest" class="quiet" hidden>Back to live</button>
+    <button id="newest" hidden>Back to live</button>
     <p id="curve-label"></p>
   </div>
   <div class="curve">
     <canvas id="curve" aria-hidden="true"></canvas>
-    <input id="scrub" type="range" min="0" max="1" value="1" step="1" disabled aria-label="Training step to watch">
+    <input id="scrub" type="range" min="0" max="1" value="1" step="1" disabled aria-label="Moment of training to watch">
   </div>
 </footer>
 
 <p id="notice" role="alert" hidden></p>
 
-<dialog id="run-dialog">
+<dialog id="run-dialog" aria-labelledby="dialog-title">
   <form method="dialog">
-    <h2>New run</h2>
-    <p>Starts an untrained ant with the current settings. Your other runs are kept.</p>
+    <h2 id="dialog-title">New brain</h2>
     <label for="run-name">Name</label>
-    <input id="run-name" required maxlength="40" pattern="[A-Za-z0-9_][A-Za-z0-9_\-]*" autocomplete="off" title="Letters, digits, - and _">
-    <div class="dialog-actions">
+    <input id="run-name" required maxlength="40" pattern="[A-Za-z0-9_][A-Za-z0-9_\-]*" autocomplete="off" aria-describedby="name-help">
+    <small id="name-help">Letters, digits, - and _ only</small>
+    <label for="run-parent">Starts</label>
+    <select id="run-parent"></select>
+    <label for="run-course">Trains on</label>
+    <select id="run-course"></select>
+    <p class="note">It uses the current settings. Your other brains are kept as they are.</p>
+    <div class="row end">
       <button type="button" id="run-cancel" class="quiet">Cancel</button>
-      <button class="primary" value="create">Create run</button>
+      <button class="primary" value="create">Create brain</button>
     </div>
   </form>
 </dialog>

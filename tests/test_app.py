@@ -56,7 +56,7 @@ def test_settings_are_clamped_saved_and_reshape_the_world(client):
     with client.websocket_connect("/ws", headers=PAGE) as socket:
         receive(socket, "status")
         socket.send_json({"type": "settings", "values": {"arena_size": 999, "nonsense": 1}})
-        assert receive(socket, "world")["size"] == 24
+        assert receive(socket, "world")["size"] == [24, 24]
         assert receive(socket, "status")["settings"]["arena_size"] == 24
     saved = json.loads((client.runs / "demo" / "settings.json").read_text())
     assert saved["arena_size"] == 24 and "nonsense" not in saved
@@ -64,7 +64,11 @@ def test_settings_are_clamped_saved_and_reshape_the_world(client):
 
 @pytest.mark.parametrize("text", [
     "not json", "[]", "3", '{"type": "unknown"}', '{"type": "speed", "value": 1000}',
-    '{"type": "new_run", "name": "../outside"}', '{"type": "open_run", "name": "/etc"}',
+    '{"type": "new_run", "name": "../outside", "course": "open", "parent": null}',
+    '{"type": "new_run", "name": "x", "course": "nowhere", "parent": null}',
+    '{"type": "new_run", "name": "x", "course": "open", "parent": "missing"}',
+    '{"type": "course", "name": "nowhere"}', '{"type": "test"}',
+    '{"type": "open_run", "name": "/etc"}',
     '{"type": "target", "ant": 0, "x": "a", "y": 1}', '{"type": "ants", "count": 21}',
     '{"type": "target", "ant": 1, "x": 1, "y": 1}', '{"type": "ants", "count": 0}',
     '{"type": "watch", "step": "1"}',
@@ -112,3 +116,13 @@ def test_changing_the_number_of_ants_updates_the_world(client):
         socket.send_json({"type": "ants", "count": 10})
         assert receive(socket, "world")["ants"] == 10
         assert len(receive(socket, "frame")["ants"]) == 10
+
+
+def test_watching_another_course_leaves_training_where_it_is(client):
+    with client.websocket_connect("/ws", headers=PAGE) as socket:
+        receive(socket, "status")
+        socket.send_json({"type": "course", "name": "beam"})
+        world = receive(socket, "world")
+        assert world["course"] == "beam" and world["size"][1] == 3
+        status = receive(socket, "status")
+        assert (status["course"], status["trainedOn"]) == ("beam", "open")
