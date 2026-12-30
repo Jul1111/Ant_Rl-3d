@@ -10,6 +10,7 @@ from starlette.websockets import WebSocketDisconnect
 import app
 import common
 from arena import AntArena
+from settings import DEFAULTS
 
 URL = "http://localhost"
 HOST = {"host": "localhost"}
@@ -131,7 +132,42 @@ def test_a_click_sends_every_ant_to_the_same_place(client):
         receive(socket, "status")
         socket.send_json({"type": "ants", "count": 4})
         receive(socket, "world")
-        socket.send_json({"type": "target", "x": 1, "y": 2})
+        # A corner no ant starts near: one already there would get its next target at once.
+        socket.send_json({"type": "target", "x": 6, "y": 6})
         receive(socket, "status")
         receive(socket, "status")
-        assert [ant["target"] for ant in receive(socket, "frame")["ants"]] == [[1, 2]] * 4
+        assert [ant["target"] for ant in receive(socket, "frame")["ants"]] == [[6, 6]] * 4
+
+
+def test_deleting_a_brain_removes_only_that_one(client):
+    for name in ("keep", "drop"):
+        common.create_run(name, "open", DEFAULTS)
+    with client.websocket_connect("/ws", headers=PAGE) as socket:
+        receive(socket, "status")
+        socket.send_json({"type": "open_run", "name": "drop"})
+        while receive(socket, "status")["run"] != "drop":
+            pass
+        socket.send_json({"type": "delete_run", "name": "drop"})
+        while (status := receive(socket, "status"))["run"] == "drop":
+            pass
+        assert (status["run"], status["runs"]) == ("keep", ["keep"])
+    assert [path.name for path in client.runs.iterdir()] == ["keep"]
+
+
+def test_a_brain_in_use_or_not_open_cannot_be_deleted(client):
+    for name in ("one", "two"):
+        common.create_run(name, "open", DEFAULTS)
+    studio = client.studio
+    studio.open_run("one")
+    with pytest.raises(app.Problem, match="no longer the open brain"):
+        studio.delete_run("two")
+    lock = common.lock_run(client.runs / "one")
+    with pytest.raises(app.Problem, match="Pause it"):
+        studio.delete_run("one")
+    lock.close()
+    assert studio.runs() == ["one", "two"]
+    studio.delete_run("one")
+    studio.delete_run("two")
+    assert studio.runs() == [] and studio.run == "arena"
+    with pytest.raises(app.Problem, match="nothing to delete"):
+        studio.delete_run("arena")

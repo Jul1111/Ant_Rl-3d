@@ -93,6 +93,7 @@ function showStatus(next) {
   press("[data-ants]", (b) => +b.dataset.ants === ants);
   panel.update(settings);
   showCourses(next);
+  showDelete(next);
 
   const end = Math.max(snapshots.at(-1) ?? 0, latest?.step ?? 0, 1);
   curve.setEnd(end);
@@ -105,6 +106,12 @@ function showStatus(next) {
   }
   setText("newest", training ? "Back to live" : "Back to newest");
   $("newest").hidden = !pinned;
+}
+
+function showDelete({ run, saved, training, testing }) {
+  $("delete-run").hidden = !saved;
+  $("delete-run").disabled = training || testing;
+  $("delete-run").title = training ? "Pause training first" : testing ? "Wait for the test to finish" : `Delete ${run}`;
 }
 
 function showCourses({ course, trainedOn, run, scores, testing, tally, snapshots, shown, pinned }) {
@@ -183,6 +190,20 @@ $("run-dialog").addEventListener("close", () => {
     send({ type: "new_run", name: $("run-name").value, course: $("run-course").value, parent: $("run-parent").value || null, step: copyStep });
   }
   $("run-dialog").returnValue = "";
+});
+
+let doomed = null; // the brain named in the dialog, whatever is opened meanwhile
+$("delete-run").addEventListener("click", () => {
+  doomed = status.run;
+  const trained = status.snapshots.at(-1) ?? 0;
+  setText("delete-title", `Delete ${doomed}?`);
+  setText("delete-text", (trained ? `Its ${practice(trained)} of practice, settings and scores will be lost. ` : "It has not been trained yet. ") +
+    "Copies made from it are kept. This cannot be undone.");
+  $("delete-dialog").returnValue = "";
+  $("delete-dialog").showModal();
+});
+$("delete-dialog").addEventListener("close", () => {
+  if ($("delete-dialog").returnValue === "delete") send({ type: "delete_run", name: doomed });
 });
 
 // View

@@ -21,6 +21,7 @@ Open <http://localhost:8000> and select **Start training**.
 - **Train a brain** and watch it live. The ants on screen get the network after each of its updates.
 - **Try it on other courses** without training it again, or score it on all of them with **Test on every course**.
 - **Teach it more:** train a copy on a new course. The original stays as it was.
+- **Keep things tidy:** delete the brains you no longer need.
 - **Watch up to 20 ants at once.** They share a platform and a brain, and wear the colour of their own target. They pass through each other like ghosts, so none can knock another over.
 - **Change the rules while it trains:** rewards, learning rate, exploration, leg length, platform width and gravity.
 - **Go back in time:** drag along the learning curve to watch the ant as it was at that point. You can test or copy it from there, which helps when training has made it worse.

@@ -30,6 +30,8 @@ button:disabled { opacity: .5; cursor: default; }
 button[aria-pressed="true"] { background: var(--ink); color: var(--sheet); }
 .primary { background: var(--ink); color: var(--sheet); }
 button.primary:hover:not(:disabled) { background: #1d4853; }
+.danger { background: var(--ant); color: #fff; }
+button.danger:hover { background: #8a2a18; }
 .quiet { background: none; padding: 0 8px; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line); }
 button.quiet:hover:not([aria-pressed]) { background: none; text-decoration-color: currentColor; }
 :focus-visible { outline: 3px solid var(--target); outline-offset: 2px; }

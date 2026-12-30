@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import signal
 from collections import deque
 from pathlib import Path
 
@@ -28,8 +29,14 @@ class TrainingCallback(BaseCallback):
         self.run_dir = run_dir
         self.every = every
         self.last_saved = 0
+        self.stopping = False
         self.applied: dict[str, float] = {}
         self.results = deque(maxlen=100)
+
+    def stop(self, *_) -> None:
+        """Ends training after the current step. A second Ctrl-C stops at once."""
+        self.stopping = True
+        signal.signal(signal.SIGINT, signal.default_int_handler)
 
     def _on_training_start(self) -> None:
         (self.run_dir / "snapshots").mkdir(parents=True, exist_ok=True)
@@ -67,7 +74,7 @@ class TrainingCallback(BaseCallback):
                 self.results.append(info["episode_result"])
         if self.num_timesteps - self.last_saved >= self.every:
             self.save()
-        return True
+        return not self.stopping
 
     def _on_rollout_end(self) -> None:
         if not self.results:
@@ -137,10 +144,17 @@ def main() -> None:
         settings.write(run_dir / "settings.json", settings.DEFAULTS)
         (run_dir / "run.json").write_text(json.dumps({"course": args.course, "parent": None}))
 
+    # Interrupting an exchange with the simulations would leave both sides waiting forever.
+    # So training stops between two steps, and the simulations never receive Ctrl-C: they inherit
+    # this block. Here it is lifted again below, and a Ctrl-C sent meanwhile is then handled.
+    callback = TrainingCallback(run_dir, args.snapshot_every)
+    signal.signal(signal.SIGINT, callback.stop)
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
     venv = make_vec_env(
         AntArena, n_envs=args.envs, seed=args.seed, vec_env_cls=SubprocVecEnv,
         env_kwargs={"course": run_info(run_dir)["course"]},
     )
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
     if args.resume:
         last = existing[-1]
         print(f"Resuming '{args.run}' at step {snapshot_step(last):,}")
@@ -170,7 +184,6 @@ def main() -> None:
             verbose=1,
         )
 
-    callback = TrainingCallback(run_dir, args.snapshot_every)
     try:
         model.learn(
             args.steps,
@@ -178,11 +191,10 @@ def main() -> None:
             tb_log_name="ppo",
             reset_num_timesteps=not args.resume,
         )
-    except KeyboardInterrupt:
-        callback.save()
-        print("\nStopped. Continue later with --resume.")
-    finally:
+        if callback.stopping:
+            print("\nStopped. Continue later with --resume.")
         env.close()
+    finally:
         lock.close()
 
 

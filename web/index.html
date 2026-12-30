@@ -20,6 +20,7 @@
   <div class="row">
     <button id="train" class="primary" disabled>Start training</button>
     <button id="new-run" class="quiet">New brain</button>
+    <button id="delete-run" class="quiet" hidden>Delete</button>
   </div>
 </header>
 
@@ -83,6 +84,17 @@
     <div class="row end">
       <button type="button" id="run-cancel" class="quiet">Cancel</button>
       <button class="primary" value="create">Create brain</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-text">
+  <form method="dialog">
+    <h2 id="delete-title"></h2>
+    <p id="delete-text"></p>
+    <div class="row end">
+      <button class="quiet" value="" autofocus>Keep it</button>
+      <button class="danger" value="delete">Delete brain</button>
     </div>
   </form>
 </dialog>
