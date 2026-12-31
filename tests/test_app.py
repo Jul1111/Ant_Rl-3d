@@ -127,6 +127,19 @@ def test_watching_another_course_leaves_training_where_it_is(client):
         assert (status["course"], status["trainedOn"]) == ("beam", "open")
 
 
+def test_a_brain_can_train_on_every_course(client):
+    with client.websocket_connect("/ws", headers=PAGE) as socket:
+        receive(socket, "status")
+        socket.send_json(
+            {"type": "new_run", "name": "allround", "course": "all", "parent": None, "step": None}
+        )
+        while (status := receive(socket, "status"))["run"] != "allround":
+            pass
+        assert (status["course"], status["trainedOn"]) == ("open", "all")
+        socket.send_json({"type": "course", "name": "all"})  # not a place the ants can be shown
+        assert receive(socket, "problem")
+
+
 def test_a_click_sends_every_ant_to_the_same_place(client):
     with client.websocket_connect("/ws", headers=PAGE) as socket:
         receive(socket, "status")

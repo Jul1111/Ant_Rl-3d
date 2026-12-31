@@ -3,6 +3,7 @@ import { Curve } from "./curve.js";
 import { Panel } from "./panel.js";
 import { ArenaView } from "./scene.js";
 
+const EVERY = "all"; // trains on every course, a random one for each try
 const STEP_SECONDS = 0.05; // simulated time between two decisions of an ant
 const $ = (id) => document.getElementById(id);
 let socket, status, latest, courses = {};
@@ -27,10 +28,11 @@ function practice(n) {
   return minutes < 90 ? plural(Math.round(minutes), "minute") : plural(Math.round(minutes / 60), "hour");
 }
 
+const placeName = (course) => (course === EVERY ? "every course" : courses[course]?.label.toLowerCase());
 const hasTrained = (snapshots) => (snapshots.at(-1) ?? 0) > 0;
 
 function lesson({ trainedOn, training, snapshots, parent, parentStep }) {
-  const place = courses[trainedOn]?.label.toLowerCase();
+  const place = placeName(trainedOn);
   const age = parentStep ? ` after ${practice(parentStep)}` : "";
   const origin = parent ? `, from a copy of ${parent}${age}` : "";
   if (training) return `Training on ${place}${origin}`;
@@ -64,7 +66,9 @@ const handlers = {
     courses = message.courses;
     panel.build(message.controls);
     courseList.build(courses);
-    $("run-course").replaceChildren(...Object.entries(courses).map(([name, { label }]) => new Option(label, name)));
+    $("run-course").replaceChildren(
+      ...Object.entries(courses).map(([name, { label }]) => new Option(label, name)),
+      new Option("Every course, a random one each try", EVERY));
   },
   world: (world) => { view.setWorld(world); showFollow(); },
   metrics: ({ rows, reset }) => {
@@ -116,10 +120,10 @@ function showDelete({ run, saved, training, testing }) {
 
 function showCourses({ course, trainedOn, run, scores, testing, tally, snapshots, shown, pinned }) {
   courseList.update(course, scores);
-  const away = course !== trainedOn && snapshots.length > 0;
+  const away = course !== trainedOn && trainedOn !== EVERY && snapshots.length > 0;
   $("elsewhere").hidden = !away;
   if (away) {
-    setText("elsewhere-text", `${run} learned on ${courses[trainedOn].label.toLowerCase()}, not here. ` +
+    setText("elsewhere-text", `${run} learned on ${placeName(trainedOn)}, not here. ` +
       `A copy of it, ${moment({ pinned, shown })}, can learn this course. The original will not change.`);
   }
   $("test").disabled = testing || !snapshots.length;

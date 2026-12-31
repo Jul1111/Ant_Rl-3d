@@ -36,7 +36,7 @@ from common import (
     snapshot_step,
     snapshots,
 )
-from courses import COURSES, PILLAR_RADIUS, lay_out
+from courses import COURSES, EVERY, PILLAR_RADIUS, lay_out
 
 ROOT = Path(__file__).parent
 SPEEDS = (0.25, 1, 2)
@@ -74,7 +74,8 @@ class Studio:
         self.run = name
         self.settings = settings.read(self.run_dir / "settings.json")
         self.info = run_info(self.run_dir)
-        self.course = self.info["course"]
+        learned_on = self.info["course"]
+        self.course = "open" if learned_on == EVERY else learned_on
         self.brain: Brain | None = None
         self.brain_file: tuple | None = None  # which file it came from, and its age
         self.unusable: str | None = None  # why this run cannot be shown or resumed

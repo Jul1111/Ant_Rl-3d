@@ -21,6 +21,7 @@ Open <http://localhost:8000> and select **Start training**.
 - **Train a brain** and watch it live. The ants on screen get the network after each of its updates.
 - **Try it on other courses** without training it again, or score it on all of them with **Test on every course**.
 - **Teach it more:** train a copy on a new course. The original stays as it was.
+- **Train on every course at once:** choose **Every course** for a new brain or a copy, and each try takes place on a random course.
 - **Keep things tidy:** delete the brains you no longer need.
 - **Watch up to 20 ants at once.** They share a platform and a brain, and wear the colour of their own target. They pass through each other like ghosts, so none can knock another over.
 - **Change the rules while it trains:** rewards, learning rate, exploration, leg length, platform width and gravity.
@@ -78,6 +79,7 @@ The platform is a solid box. The standard `Ant-v5` floor is a MuJoCo plane, whic
 uv run train.py --run my-run            # Ctrl-C saves and stops
 uv run train.py --run my-run --resume
 uv run train.py --run on-ice --copy my-run --course ice
+uv run train.py --run mixed --copy my-run --course all
 uv run evaluate.py --run my-run
 uv run tensorboard --logdir runs
 ```

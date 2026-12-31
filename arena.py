@@ -8,7 +8,7 @@ import gymnasium as gym
 import mujoco
 import numpy as np
 
-from courses import COURSES, PILLAR_HEIGHT, PILLAR_RADIUS, Layout, lay_out
+from courses import COURSES, EVERY, PILLAR_HEIGHT, PILLAR_RADIUS, Layout, lay_out
 from settings import DEFAULTS, validate
 
 ANT_XML = Path(gym.__file__).parent / "envs/mujoco/assets/ant.xml"
@@ -303,7 +303,8 @@ class Ant:
 
 class AntArena(gym.Env):
     """
-    One ant alone in its world, for training and testing.
+    One ant alone in its world, for training and testing. With course="all", each episode takes
+    place on a course drawn at random.
 
     Observation (33): height, tilt, joints and velocities (26), direction and distance of the
     target (3), free ground ahead, to the left, behind and to the right (4).
@@ -315,7 +316,8 @@ class AntArena(gym.Env):
     def __init__(self, settings: dict[str, float] | None = None, course: str = "open"):
         self.observation_space = gym.spaces.Box(-np.inf, np.inf, (33,), np.float64)
         self.action_space = gym.spaces.Box(-1, 1, (8,), np.float32)
-        self.world = World(settings, course)
+        self.every_course = course == EVERY
+        self.world = World(settings, "open" if self.every_course else course)
         [self.ant] = self.world.ants
 
     def configure(self, settings: dict[str, float]) -> None:
@@ -324,6 +326,8 @@ class AntArena(gym.Env):
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         self.world.rng = self.np_random
+        if self.every_course:
+            self.world.course = str(self.np_random.choice(list(COURSES)))
         return self.world.reset()[0], {}
 
     def step(self, action):

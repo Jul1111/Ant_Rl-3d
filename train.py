@@ -18,7 +18,7 @@ from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
 import settings
 from arena import AntArena
 from common import create_run, lock_run, run_folder, run_info, snapshot_step, snapshots
-from courses import COURSES
+from courses import TRAINABLE
 
 
 class TrainingCallback(BaseCallback):
@@ -116,7 +116,8 @@ def main() -> None:
     p.add_argument("--snapshot-every", type=int, default=100_000)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--resume", action="store_true", help="continue from the last snapshot")
-    p.add_argument("--course", choices=COURSES, default="open", help="for a new run")
+    p.add_argument("--course", choices=TRAINABLE, default="open",
+                   help="for a new run; all = a random course for each episode")
     p.add_argument("--copy", metavar="RUN", help="start a new run from another run's network")
     p.add_argument("--copy-step", type=int, help="copy the network as it was at this step")
     args = p.parse_args()
