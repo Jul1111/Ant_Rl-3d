@@ -14,9 +14,12 @@ const send = (message) => {
 const view = new ArenaView($("scene"),
   (x, y) => send({ type: "target", x, y }),
   () => followAnt(true));
-const panel = new Panel($("settings"), (values) => send({ type: "settings", values }));
+const panel = new Panel($("settings"), (values) => send({ type: "settings", values }), (changed) => {
+  setText("changes", changed ? `${plural(changed, "setting")} changed from the default.` : "Every setting is at its default.");
+  $("reset-all").hidden = !changed;
+});
 const courseList = new CourseList($("course-list"), (name) => send({ type: "course", name }));
-const curve = new Curve($("curve"));
+const curve = new Curve($("curve"), practice);
 
 // Wording
 
@@ -39,17 +42,30 @@ function lesson({ trainedOn, training, snapshots, parent, parentStep }) {
   return `${hasTrained(snapshots) ? "Trained" : "Will train"} on ${place}${origin}`;
 }
 
-function summary({ training, snapshots }) {
-  if (!latest) {
-    if (training) return "The first results arrive in a few seconds.";
-    return snapshots.length ? "Ready to train." : "It knows nothing yet. Start training to teach it to walk.";
+function showResults({ training, snapshots }) {
+  $("results").hidden = !latest;
+  $("summary").hidden = !!latest;
+  if (latest) {
+    setText("result-targets", latest.targets.toFixed(1));
+    setText("result-flips", percent(latest.flips));
+    setText("result-falls", percent(latest.falls));
+  } else {
+    setText("summary", training ? "The first results arrive in a few seconds."
+      : snapshots.length ? "Ready to train." : "None yet. They appear here once training starts.");
   }
-  return `Reaches ${latest.targets.toFixed(1)} targets per try. ` +
-    `Ends ${percent(latest.flips)} of tries on its back and ${percent(latest.falls)} over the edge.`;
+}
+
+// Shown over the stage until there is something to watch.
+function showWelcome({ shown, training, run, snapshots }) {
+  $("welcome").hidden = shown !== null || snapshots.length > 0; // a trained brain takes a moment to load
+  $("welcome-train").hidden = training;
+  setText("welcome-title", training ? "Training has started" : `Teach ${run} to walk`);
+  setText("welcome-text", training ? "The ants start moving in a few seconds, clumsily at first."
+    : "This brain knows nothing yet. Start training and watch it improve. You can pause whenever you like.");
 }
 
 function watching({ shown, pinned, training, ants }) {
-  if (shown === null) return "Untrained: the ants cannot move yet";
+  if (shown === null) return "Nothing to watch yet";
   const who = ants > 1 ? `${ants} ants` : "the ant";
   if (shown === 0) return `Watching ${who} before training`;
   return `${training && !pinned ? "Live" : "Watching"}: ${who} after ${practice(shown)} of practice (${steps(shown)})`;
@@ -74,7 +90,7 @@ const handlers = {
   metrics: ({ rows, reset }) => {
     curve.add(rows, reset);
     latest = curve.rows.at(-1);
-    setText("curve-label", latest ? `Targets per try over time, best ${curve.best.toFixed(1)}. Drag to go back` : "");
+    setText("curve-label", latest ? `Targets per try, best ${curve.best.toFixed(1)}. Drag to go back in time` : "");
   },
   frame: (frame) => view.addFrame(frame, status?.speed ?? 1),
   status: showStatus,
@@ -90,7 +106,9 @@ function showStatus(next) {
   }
   $("runs").value = run;
   setText("lesson", lesson(next));
-  setText("summary", summary(next));
+  $("lesson").title = lesson(next); // the bar may cut it short
+  showResults(next);
+  showWelcome(next);
   setText("train", training ? "Pause training" : hasTrained(snapshots) ? "Resume training" : "Start training");
   $("train").disabled = false;
   press("[data-speed]", (b) => +b.dataset.speed === speed);
@@ -106,6 +124,7 @@ function showStatus(next) {
   scrub.disabled = snapshots.length < 2;
   if (!scrubbing) {
     scrub.value = pinned ? shown : end;
+    curve.setHead(scrub.valueAsNumber);
     setText("watching", watching(next));
   }
   setText("newest", training ? "Back to live" : "Back to newest");
@@ -127,15 +146,15 @@ function showCourses({ course, trainedOn, run, scores, testing, tally, snapshots
       `A copy of it, ${moment({ pinned, shown })}, can learn this course. The original will not change.`);
   }
   $("test").disabled = testing || !snapshots.length;
-  setText("test", testing ? "Testing…" : pinned ? `Test it ${moment({ pinned, shown })}` : "Test on every course");
+  setText("test", testing ? "Testing…" : pinned ? "Test this moment on every course" : "Test on every course");
   const tested = Object.values(scores)[0];
   setText("test-note", testing ? "Takes about half a minute. Scores appear as they come in."
     : tested ? `Average targets over 16 tries, tested after ${practice(tested.step)} of practice.`
     : "Gives this brain a score on each course.");
-  $("tally").innerHTML = shown ? "<span></span>" : "";
+  $("tally").hidden = !shown;
   if (shown) {
-    $("tally").firstChild.textContent = `On screen so far: ${plural(tally.targets, "target")}, ` +
-      `${plural(tally.falls, "fall")}, ${plural(tally.flips, "flip")}`;
+    setText("tally", `On screen so far: ${plural(tally.targets, "target")}, ` +
+      `${plural(tally.falls, "fall")}, ${plural(tally.flips, "flip")}`);
   }
 }
 
@@ -165,7 +184,7 @@ function connect() {
 
 // Brain
 
-$("train").addEventListener("click", () => {
+for (const id of ["train", "welcome-train"]) $(id).addEventListener("click", () => {
   $("train").disabled = true; // until the next status, to avoid a double start
   send({ type: status.training ? "pause" : "train" });
 });
@@ -233,6 +252,7 @@ let scrubbing = false;
 const nearest = (step) => status.snapshots.reduce((a, b) => (Math.abs(b - step) < Math.abs(a - step) ? b : a));
 $("scrub").addEventListener("input", () => {
   scrubbing = true;
+  curve.setHead($("scrub").valueAsNumber);
   const step = nearest($("scrub").valueAsNumber);
   setText("watching", step ? `Go to ${practice(step)} of practice (${steps(step)})` : "Go to before training");
 });
@@ -248,40 +268,59 @@ $("scrub").addEventListener("keydown", (event) => {
   const index = (status.pinned ? status.snapshots.indexOf(status.shown) : status.snapshots.length) + move;
   if (status.snapshots[index] !== undefined) send({ type: "watch", step: status.snapshots[index] });
 });
+
+// The value under the pointer
+$("scrub").addEventListener("pointermove", ({ offsetX }) => {
+  const row = curve.rowAt(offsetX);
+  $("curve-tip").hidden = !row;
+  if (!row) return;
+  setText("curve-tip", `${plural(+row.targets.toFixed(1), "target")} after ${practice(row.step)}`);
+  const half = $("curve-tip").offsetWidth / 2;
+  $("curve-tip").style.left = `${Math.min(Math.max(offsetX, half), $("scrub").offsetWidth - half)}px`;
+});
+$("scrub").addEventListener("pointerleave", () => { $("curve-tip").hidden = true; });
 $("newest").addEventListener("click", () => send({ type: "watch", step: null }));
 
 // Panel
 
-const TABS = ["courses", "settings"];
+const TABS = { courses: "courses", settings: "settings-tab" }; // tab: its content
 function showTab(name) {
-  for (const tab of TABS) {
-    $(tab).hidden = tab !== name;
+  for (const [tab, content] of Object.entries(TABS)) {
+    $(content).hidden = tab !== name;
     $(`tab-${tab}`).setAttribute("aria-selected", tab === name);
     $(`tab-${tab}`).tabIndex = tab === name ? 0 : -1;
   }
-  $("panel").scrollTop = 0;
+  // Back to the top of the new tab, without moving the brain if it is in view.
+  const top = $(TABS[name]).offsetTop - document.querySelector(".tabs").offsetHeight;
+  if ($("side").scrollTop > top) $("side").scrollTop = top;
 }
-for (const tab of TABS) {
+for (const tab of Object.keys(TABS)) {
   $(`tab-${tab}`).addEventListener("click", () => showTab(tab));
   $(`tab-${tab}`).addEventListener("keydown", ({ key }) => {
     if (key !== "ArrowLeft" && key !== "ArrowRight") return;
-    const other = TABS.find((name) => name !== tab);
+    const other = Object.keys(TABS).find((name) => name !== tab);
     showTab(other);
     $(`tab-${other}`).focus();
   });
 }
 
-const narrow = () => innerWidth <= 900;
 function showPanel(open) {
-  $("panel").hidden = !open;
+  $("side").hidden = !open;
+  document.body.classList.toggle("wide", !open);
   $("panel-toggle").setAttribute("aria-expanded", open);
-  $("panel-toggle").textContent = open ? "Hide" : "Courses";
-  layout();
+  $("panel-toggle").title = open ? "Hide the side panel" : "Show the side panel";
 }
-const layout = () => view.setInset(
-  0, $("panel").hidden || narrow() ? 0 : $("panel").offsetWidth, document.querySelector(".timeline").offsetHeight);
-$("panel-toggle").addEventListener("click", () => showPanel($("panel").hidden));
-addEventListener("resize", layout);
+$("panel-toggle").addEventListener("click", () => showPanel($("side").hidden));
+$("reset-all").addEventListener("click", () => { panel.resetAll(); $("tab-settings").focus(); });
 
-showPanel(!narrow());
+// Help and shortcuts
+
+$("help").addEventListener("click", () => $("help-dialog").showModal());
+const SHORTCUTS = { f: "follow", p: "push", r: "restart" };
+addEventListener("keydown", (event) => {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+  if (event.target.closest?.("select, dialog, input:not([type=range])")) return;
+  $(SHORTCUTS[event.key.toLowerCase()])?.click();
+});
+
 connect();

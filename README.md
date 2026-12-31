@@ -2,7 +2,7 @@
 
 A four-legged ant learns to walk with deep reinforcement learning. Watch it learn live in 3D, change its rewards or its body while it trains, then see how it copes on courses it has never met.
 
-![The app: ants on a course, the course list with scores on the right, the learning curve below](docs/app.png)
+![The app: ants on a course, results and the course list on the left, the learning curve below](docs/app.png)
 
 ## Quick start
 
@@ -97,6 +97,6 @@ The app only accepts connections from your own computer.
 
 ## Credits
 
-Built with [MuJoCo](https://mujoco.org), [Gymnasium](https://gymnasium.farama.org), [Stable-Baselines3](https://stable-baselines3.readthedocs.io) and [Three.js](https://threejs.org). Three.js (MIT) and the Barlow typeface (OFL) are included, with their licences.
+Built with [MuJoCo](https://mujoco.org), [Gymnasium](https://gymnasium.farama.org), [Stable-Baselines3](https://stable-baselines3.readthedocs.io) and [Three.js](https://threejs.org). Three.js (MIT) and the Funnel typeface (OFL) are included, with their licences.
 
 [MIT licence](LICENSE)

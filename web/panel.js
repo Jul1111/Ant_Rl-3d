@@ -8,9 +8,10 @@ const NOTES = {
 const show = (value) => (Math.abs(value) < 0.01 && value !== 0 ? value.toExponential(1) : String(+value.toFixed(3)));
 
 export class Panel {
-  constructor(root, onChange) {
+  constructor(root, onChange, onCount) {
     this.root = root;
     this.onChange = onChange;
+    this.onCount = onCount; // told how many settings differ from their default
     this.rows = {};
   }
 
@@ -47,7 +48,7 @@ export class Panel {
     const help = Object.assign(document.createElement("small"), { id: `${id}-help`, textContent: control.help });
     input.setAttribute("aria-describedby", help.id);
     const reset = Object.assign(document.createElement("button"), {
-      className: "quiet", textContent: "Reset", title: `Back to ${show(control.default)}`,
+      className: "link", textContent: "Reset", title: `Back to ${show(control.default)}`,
     });
     reset.setAttribute("aria-label", `Reset ${control.label}`);
     row.append(label, output, input, help, reset);
@@ -58,6 +59,11 @@ export class Panel {
     reset.addEventListener("click", () => { input.focus(); this.onChange({ [name]: control.default }); });
     this.rows[name] = entry;
     return row;
+  }
+
+  resetAll() {
+    const changed = Object.entries(this.rows).filter(([, { row }]) => row.classList.contains("changed"));
+    this.onChange(Object.fromEntries(changed.map(([name, { control }]) => [name, control.default])));
   }
 
   #display({ row, output, reset, control }, value) {
@@ -74,5 +80,6 @@ export class Panel {
       entry.input.value = value;
       this.#display(entry, value);
     }
+    this.onCount(Object.values(this.rows).filter(({ row }) => row.classList.contains("changed")).length);
   }
 }
