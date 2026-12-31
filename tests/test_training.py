@@ -67,13 +67,14 @@ def test_live_network_matches_the_final_snapshot(tmp_path):
     np.testing.assert_allclose(live.act(observations), saved.act(observations), rtol=1e-5)
 
 
-def test_training_a_copy_on_another_course(tmp_path):
+@pytest.mark.parametrize("course", ["beam", "all"])
+def test_training_a_copy_on_another_course(tmp_path, course):
     assert run_training(tmp_path).returncode == 0
-    copied = run_training(tmp_path, "--run", "copy", "--copy", "arena", "--course", "beam")
+    copied = run_training(tmp_path, "--run", "copy", "--copy", "arena", "--course", course)
     assert copied.returncode == 0, copied.stderr
     run_dir = tmp_path / "runs" / "copy"
     steps = [snapshot_step(path) for path in snapshots(run_dir)]
-    assert run_info(run_dir) == {"course": "beam", "parent": "arena", "parent_step": steps[-1]}
+    assert run_info(run_dir) == {"course": course, "parent": "arena", "parent_step": steps[-1]}
     assert steps[0] == 0 and steps[-1] == snapshot_step(snapshots(tmp_path / "runs/arena")[-1])
 
 
