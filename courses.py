@@ -32,6 +32,8 @@ COURSES = {
     "ice": Course("Ice", "Feet slip and turning takes longer", friction=0.25),
     "chase": Course("Moving target", "The target runs away at 1 m/s", target_speed=1.0),
 }
+EVERY = "all"  # to train on every course, a random one for each episode
+TRAINABLE = (*COURSES, EVERY)
 
 
 @dataclass

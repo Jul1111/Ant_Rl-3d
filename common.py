@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 
 import settings
-from courses import COURSES
+from courses import TRAINABLE
 
 RUNS_DIR = Path(__file__).parent / "runs"
 
@@ -74,7 +74,7 @@ def create_run(
     folder = run_folder(name)
     if folder.exists():
         raise ValueError(f"{name} already exists. Choose another name")
-    if course not in COURSES:
+    if course not in TRAINABLE:
         raise ValueError(f"There is no course called {course}")
     source = None
     if parent is not None:
@@ -110,7 +110,7 @@ def run_info(run_dir: Path) -> dict:
         info = {}
     course = info.get("course")
     return {
-        "course": course if course in COURSES else "open",
+        "course": course if course in TRAINABLE else "open",
         "parent": info.get("parent"),
         "parent_step": info.get("parent_step"),
     }

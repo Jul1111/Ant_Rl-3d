@@ -7,7 +7,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 import common
 from arena import AntArena
 from brain import Brain
-from courses import COURSES, PILLAR_RADIUS
+from courses import COURSES, EVERY, PILLAR_RADIUS
 from evaluate import score
 from settings import DEFAULTS
 
@@ -70,6 +70,22 @@ def test_moving_target_moves_and_stays_on_the_platform():
         env.ant.move_target()
         assert (np.abs(env.ant.target) <= env.world.half_size - 1).all()
     assert not np.allclose(env.ant.target, start)
+
+
+def test_training_on_every_course_visits_them_all_and_repeats_with_the_seed():
+    def visit():
+        env = AntArena(course=EVERY)
+        visited = []
+        for i in range(60):
+            observation, _ = env.reset(seed=3 if i == 0 else None)
+            visited.append(env.world.course)
+            assert not env.world.needs_rebuild
+            assert env.observation_space.contains(observation)
+        return visited
+
+    visited = visit()
+    assert set(visited) == set(COURSES)
+    assert visited == visit()
 
 
 @pytest.fixture
