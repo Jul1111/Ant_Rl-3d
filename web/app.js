@@ -56,8 +56,8 @@ function showResults({ training, snapshots }) {
 }
 
 // Shown over the stage until there is something to watch.
-function showWelcome({ shown, training, run }) {
-  $("welcome").hidden = shown !== null;
+function showWelcome({ shown, training, run, snapshots }) {
+  $("welcome").hidden = shown !== null || snapshots.length > 0; // a trained brain takes a moment to load
   $("welcome-train").hidden = training;
   setText("welcome-title", training ? "Training has started" : `Teach ${run} to walk`);
   setText("welcome-text", training ? "The ants start moving in a few seconds, clumsily at first."
