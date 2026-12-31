@@ -8,13 +8,21 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces the run in progress. Every commit on main is tested.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    runs-on: macos-latest
-    timeout-minutes: 15
+    # macOS runners queue for up to an hour, Linux ones start in seconds.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OMP_NUM_THREADS: 1 # the tests already use every core
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run pytest -q
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync pytest -q -n auto --dist worksteal --durations=8
