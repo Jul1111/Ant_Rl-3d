@@ -1,4 +1,6 @@
 // The course picker: a plan of each course, and how the brain scored there.
+import { paint } from "./palette.js";
+
 const SVG = "http://www.w3.org/2000/svg";
 
 function plan({ half, pillars, pillarRadius, slabs }, name) {
@@ -11,17 +13,18 @@ function plan({ half, pillars, pillarRadius, slabs }, name) {
     for (const [key, value] of Object.entries(attributes)) shape.setAttribute(key, value);
     svg.append(shape);
   };
-  draw("rect", { x: -half[0], y: -half[1], width: half[0] * 2, height: half[1] * 2,
-    fill: name === "ice" ? "#bfe0ea" : "#fff", stroke: "#f2b705", "stroke-width": 1 });
+  draw("rect", { x: -half[0], y: -half[1], width: half[0] * 2, height: half[1] * 2, rx: reach * 0.14,
+    fill: paint(name === "ice" ? "ice" : "deck"), stroke: paint("faint"), "stroke-width": reach * 0.09 });
   // Three.js looks along +Y, SVG draws Y downwards.
   for (const [x, y, angle, a, b] of slabs) {
-    draw("rect", { x: -a, y: -b, width: a * 2, height: b * 2, fill: "#7fa0a4",
+    draw("rect", { x: -a, y: -b, width: a * 2, height: b * 2, fill: paint("block"),
       transform: `translate(${x} ${-y}) rotate(${-angle * 180 / Math.PI})` });
   }
-  for (const [x, y] of pillars) draw("circle", { cx: x, cy: -y, r: pillarRadius * 1.4, fill: "#2f5560" });
+  for (const [x, y] of pillars) draw("circle", { cx: x, cy: -y, r: pillarRadius * 1.4, fill: paint("ink") });
   if (name === "chase") {
-    draw("path", { d: "M-4 2 H2 M0 0 L2.4 2 L0 4", fill: "none", stroke: "#2447d8", "stroke-width": 0.9 });
-    draw("circle", { cx: 4.4, cy: 2, r: 1.1, fill: "#2447d8" });
+    draw("path", { d: "M-4 2 H2 M0 0 L2.4 2 L0 4", fill: "none", stroke: paint("leaf"), "stroke-width": 0.9,
+      "stroke-linecap": "round", "stroke-linejoin": "round" });
+    draw("circle", { cx: 4.4, cy: 2, r: 1.1, fill: paint("leaf") });
   }
   return svg;
 }
